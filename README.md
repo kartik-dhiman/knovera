@@ -1,132 +1,114 @@
-<div align="center">
+# Knovera
 
-<img src="docs/screen.png" alt="Knovera Banner" width="900" style="border-radius: 12px" />
+Turn any PDF into a local-first conversational knowledge base — with full multilingual support, real-time streaming, verbatim source citations, and live model management.
 
-# 🧠 Knovera
+## High-Level Architecture
 
-**Turn any document into a conversational knowledge base — with full multilingual support.**
+![Knovera — High-Level Architecture](docs/architecture-diagram.jpg)
 
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
-[![ChromaDB](https://img.shields.io/badge/ChromaDB-Vector%20Store-E95420?style=for-the-badge&logo=databricks&logoColor=white)](https://www.trychroma.com/)
-[![Ollama](https://img.shields.io/badge/Ollama-Local%20LLM-000000?style=for-the-badge&logo=ollama&logoColor=white)](https://ollama.com/)
-[![License](https://img.shields.io/badge/License-Open%20Source-22c55e?style=for-the-badge&logo=opensourceinitiative&logoColor=white)](#-license)
-[![PRs Welcome](https://img.shields.io/badge/PRs-Welcome-ff69b4?style=for-the-badge&logo=github&logoColor=white)](https://github.com/)
+For the full component breakdown, ingestion/retrieval pipeline logic, storage schema, and end-to-end streaming sequence diagram, see **[Detailed Architecture & Working](docs/ARCHITECTURE.md)**.
 
-</div>
+**Other Docs:** [Architecture](docs/ARCHITECTURE.md) · [RAG & Ingestion Pipeline](docs/RAG_PIPELINE.md) · [Frontend SPA](docs/FRONTEND.md) · [API Reference](docs/API.md) · [Runbook](docs/RUNBOOK.md) · [Tests](tests/README.md)
 
----
+## UI & Screenshots
 
-## ✨ What is Knovera?
+### 1. Home Screen
+Empty-state landing view with a quick-ask composer, Knowledge Base selector, and collapsible left sidebar listing active/inactive chats, Knowledge Bases, and the bottom **Settings** entry point.
 
-Knovera is a **local-first, privacy-preserving RAG (Retrieval-Augmented Generation)** application that lets you upload PDFs and have intelligent conversations with their contents. Every answer is grounded **strictly in your documents** — the LLM never invents information from pre-trained knowledge.
+![Home Screen](docs/screenshots/home-screen.png)
 
-> 🔒 Everything runs on your machine. No data ever leaves your system.
+### 2. Chat Box
+Real-time WebSocket streaming workspace with 60fps Markdown rendering (code blocks, lists, quotes, inline formatting), expandable **Source excerpt from document** cards persisted across reloads, per-chat settings (`top_k`, citation toggle, user/assistant names), and an auto-resizing composer.
 
----
+![Chat Box](docs/screenshots/chat-box.png)
 
-## 🚀 Features
+### 3. Sources Side Pane
+Toggleable right-hand drawer showing the retrieved document chunks, document names, page numbers, and relevance scores for the latest response.
 
-| Feature | Description |
-|---|---|
-| 📄 **Multi-PDF Ingestion** | Upload one or many PDFs — digital text or mixed-language documents |
-| 🌍 **Multilingual RAG** | Supports 24+ scripts and languages out of the box |
-| 🔢 **Vector Search** | Converts chunks to embeddings and stores them locally in ChromaDB |
-| 💬 **Real-time Streaming** | WebSocket-powered streaming answers token by token |
-| 🧩 **Citations On/Off** | Toggle verbatim source excerpts per query |
-| 🎯 **Smart Intent Engine** | Knows when you want a specific fact vs. a broad summary |
-| 📚 **Dynamic Context** | Summary queries auto-boost retrieval depth and context budget |
-| 🗂️ **Knowledge Bases** | Organize documents into named KBs and bind chats to them |
-| 🤖 **Local LLM via Ollama** | Runs `qwen2.5` locally; falls back to extractive mode if unavailable |
-| 🔒 **Strictly Extractive** | Answers come **only** from your documents, never invented |
+![Sources Side Pane](docs/screenshots/sources-side-pane.png)
 
----
+### 4. General Settings
+Runtime configuration panel for `Ollama Base URL`, `Default Top K`, `Max Context Chars`, `Chunk Size`, and `Chunk Overlap` (validated with `chunk_overlap < chunk_size` and persisted to `.env`), plus live database summary badges and **Clear DB**.
 
-## 🌐 Supported Languages
+![General Settings](docs/screenshots/general-settings.png)
+
+### 5. Models Page
+Dual-pane LLM manager showing locally installed Ollama models (with `size_gb`, `parameter_size`, `quantization`, and `family` metadata) alongside a live searchable catalog from `ollama.com/library` with one-click streaming downloads.
+
+![Models Page](docs/screenshots/models-page.png)
+
+### 6. Embeddings
+Embedding model manager displaying locally cached HuggingFace models, live `sentence-transformers` models from HuggingFace Hub with download triggers, and a warning when switching embedding models for existing Knowledge Bases.
+
+![Embeddings](docs/screenshots/embeddings.png)
+
+### 7. Database
+Server-side paginated inspector (`Documents`, `Knowledge Bases`, `Chats`, and `Chunks` across SQLite and ChromaDB) with record counts and full database reset.
+
+![Database](docs/screenshots/database.png)
+
+## Features
+
+- **Upload one or many PDFs** — digital-text or mixed-language documents (streamed uploads up to 50 MB)
+- **Multilingual RAG pipeline** — supports 24+ scripts and languages out of the box with `NFKC` normalization and language-aware sentence splitting
+- **Vector & metadata storage** — ChromaDB for L2-normalized cosine similarity search + SQLite for documents, Knowledge Bases, and chat history
+- **Real-time streaming answers** via WebSocket with 60fps Markdown rendering (code blocks, lists, quotes, inline formatting)
+- **Deterministic source citations** — real retrieved chunk excerpts (`doc_name`, `page`, `excerpt`) attached automatically and persisted across chat reloads
+- **Strict negative-grounding** — `temperature: 0.0` + domain-agnostic grounding rules prevent inventing facts or conflating similar terms
+- **Knowledge Bases with model provenance** — bind chats to curated document sets and track which LLM and embedding model built each KB
+- **Full-page General Settings** — edit runtime settings (`.env`-persisted), browse/pull live Ollama LLMs and HuggingFace `sentence-transformers` embeddings, and inspect or clear SQLite/ChromaDB via a paginated DB inspector
+
+## Supported Languages
 
 Knovera automatically detects and preserves text in any of these scripts:
 
-<details>
-<summary><b>🗺️ Click to expand full language support table</b></summary>
-
-| Family | Scripts / Languages |
+| Family | Scripts |
 |---|---|
-| 🟠 **Indic** | Hindi, Marathi, Sanskrit, Nepali (Devanagari), Bengali, Punjabi (Gurmukhi), Gujarati, Tamil, Telugu, Kannada, Malayalam, Odia, Sinhala |
-| 🔵 **East Asian** | Chinese (Simplified & Traditional), Korean (Hangul), Japanese (Hiragana, Katakana) |
-| 🟢 **Middle Eastern** | Arabic, Urdu, Persian |
-| 🟣 **Southeast Asian** | Thai, Lao, Khmer (Cambodian), Myanmar (Burmese) |
-| ⚪ **Other** | Russian, Ukrainian, Bulgarian (Cyrillic), Georgian, Armenian, Amharic/Tigrinya (Ethiopic), Tibetan |
+| **Indic** | Hindi, Marathi, Sanskrit, Nepali (Devanagari), Bengali, Punjabi (Gurmukhi), Gujarati, Tamil, Telugu, Kannada, Malayalam, Odia, Sinhala |
+| **East Asian** | Chinese (Simplified & Traditional), Korean (Hangul), Japanese (Hiragana, Katakana) |
+| **Middle Eastern** | Arabic, Urdu, Persian |
+| **Southeast Asian** | Thai, Lao, Khmer (Cambodian), Myanmar (Burmese) |
+| **Other** | Russian, Ukrainian, Bulgarian (Cyrillic), Georgian, Armenian, Amharic/Tigrinya (Ethiopic), Tibetan |
 
-</details>
+## Quick Start
 
-Sentence splitting, embedding, retrieval, and citation are all **language-aware** end-to-end.
-
----
-
-## 📦 Stack
-
-```
-FastAPI  ·  ChromaDB  ·  sentence-transformers  ·  PyMuPDF  ·  Ollama  ·  SQLite  ·  WebSockets
-```
-
----
-
-## ⚡ Quick Start
-
-### 🟢 One Command (Recommended)
-
+### One Command
 ```bash
-git clone <this-repo> knovera
 cd knovera
 bash ./bootstrap_knovera.sh
 ```
 
-> Want Ollama set up automatically too?
-
+Optional (also bootstrap Ollama + pull model):
 ```bash
+cd knovera
 BOOTSTRAP_OLLAMA=1 bash ./bootstrap_knovera.sh
 ```
 
-Then open 👉 **[http://127.0.0.1:8000](http://127.0.0.1:8000)**
-
----
-
-### 🔧 Manual Setup
-
-<details>
-<summary><b>Step-by-step instructions</b></summary>
-
-**1. Create environment & install dependencies**
+### Manual Steps (Python 3.14)
+1. Create environment and install dependencies:
 ```bash
 cd knovera
-python3 -m venv .venv
+python3.14 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-**2. (Optional but recommended) Start Ollama & pull model**
+2. Run Ollama and pull the default model:
 ```bash
 ollama serve
-ollama pull qwen2.5:1.5b-instruct
+ollama pull qwen3.5:9b
 ```
 
-**3. Start the app**
+3. Start the app:
 ```bash
 uvicorn app.main:app --reload
 ```
 
-**4. Open the UI**
-```
-http://127.0.0.1:8000
-```
+4. Open the UI at `http://127.0.0.1:8000`.
 
-</details>
+## Configuration
 
----
-
-## ⚙️ Configuration
-
-Copy `.env.example` to `.env` and tweak as needed:
+Set environment variables in `.env` (or edit them at runtime from **General Settings** in the UI):
 
 ```env
 APP_NAME="Knovera"
@@ -135,152 +117,49 @@ UPLOAD_DIR=./data/uploads
 CHROMA_DIR=./data/chroma
 SQLITE_PATH=./data/app.db
 
-# Embeddings
 EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
 CHUNK_SIZE=900
 CHUNK_OVERLAP=150
 
-# LLM
 OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=qwen2.5:1.5b-instruct
+OLLAMA_MODEL=qwen3.5:9b
 RETRIEVAL_TOP_K=3
 MAX_CONTEXT_CHARS=3500
 ```
 
-> [!NOTE]
-> **Model Tips**
-> - 🌍 `paraphrase-multilingual-MiniLM-L12-v2` — supports 50+ languages (default)
-> - 🏃 `all-MiniLM-L6-v2` — smaller & faster if you only use English documents
-> - ⚡ `qwen2.5:1.5b-instruct` — optimized for speed on local hardware (default)
-> - 🧠 `qwen2.5:3b-instruct` — better quality, ~2× slower generation
-> - ⚠️ Changing the embedding model requires **re-ingesting all documents**
+> **Note on models:**
+> - `paraphrase-multilingual-MiniLM-L12-v2` supports 50+ languages. You can browse and download other `sentence-transformers` models directly from **Settings → Embedding Models**.
+> - Changing the embedding model requires re-ingesting documents for new embeddings to match.
 
----
+## API Overview
 
-## 🗄️ Resetting the Database
+- **Ingest & Documents:** `POST /api/ingest`, `GET /api/documents`, `DELETE /api/documents/{doc_id}`
+- **Knowledge Bases:** `GET/POST /api/knowledge-bases`, `GET/PATCH/DELETE /api/knowledge-bases/{kb_id}`, `POST /api/knowledge-bases/{kb_id}/documents`
+- **Chats & Query:** `GET/POST /api/chats`, `GET/DELETE /api/chats/{chat_id}`, `POST /api/chats/{chat_id}/ask`, `WS /api/chats/ws/{chat_id}`, `PATCH /api/chats/{chat_id}/settings`, `PATCH /api/chats/{chat_id}/status`, `POST /api/query`
+- **Settings & Admin:** `GET/PATCH /api/settings`, `GET /api/settings/models`, `POST /api/settings/models/pull`, `GET /api/settings/embeddings`, `POST /api/settings/embeddings/pull`, `GET /api/settings/db-inspect`, `POST /api/settings/clear-db`
+- **Health:** `GET /health`
 
-To completely wipe all vectors, chats, and uploads:
+See [docs/API.md](docs/API.md) for request/response schemas and WebSocket event payloads.
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — High-Level Design, storage schema, and end-to-end sequence diagram
+- [docs/RAG_PIPELINE.md](docs/RAG_PIPELINE.md) — PDF ingestion, multilingual chunking, dynamic retrieval, negative-grounding, and sanitization
+- [docs/FRONTEND.md](docs/FRONTEND.md) — Browser SPA, 60fps streaming, line-by-line Markdown parser, and WebSocket recovery
+- [docs/API.md](docs/API.md) — Full REST & WebSocket API reference with schemas and validation rules
+- [docs/RUNBOOK.md](docs/RUNBOOK.md) — Setup, verification, troubleshooting, and data reset guide
+- [tests/README.md](tests/README.md) — Test suite overview and instructions
+
+## Running Tests
 
 ```bash
-rm -rf ./data/chroma ./data/app.db ./data/uploads
+# Python unit & FastAPI integration tests
+.venv/bin/python3.14 -m unittest discover -s tests -v
+
+# Frontend Markdown & citation rendering contract tests
+node --test tests/test_markdown.mjs
 ```
 
----
+## License
 
-## 📡 API Reference
-
-<details>
-<summary><b>📂 Documents</b></summary>
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/api/ingest` | Upload PDFs (multipart) |
-| `GET` | `/api/documents` | List documents with ingestion status |
-| `DELETE` | `/api/documents/{doc_id}` | Remove a document and its vectors |
-
-</details>
-
-<details>
-<summary><b>🗂️ Knowledge Bases</b></summary>
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/knowledge-bases` | List all knowledge bases |
-| `POST` | `/api/knowledge-bases` | Create a new knowledge base |
-| `GET` | `/api/knowledge-bases/{kb_id}` | Get KB details |
-| `POST` | `/api/knowledge-bases/{kb_id}/documents` | Add documents to a KB |
-| `DELETE` | `/api/knowledge-bases/{kb_id}` | Delete a KB |
-
-</details>
-
-<details>
-<summary><b>💬 Chats</b></summary>
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/chats` | List all chats |
-| `POST` | `/api/chats` | Create a new chat |
-| `GET` | `/api/chats/{chat_id}` | Chat detail with message history |
-| `POST` | `/api/chats/{chat_id}/ask` | Ask a question (HTTP, non-streaming) |
-| `WS` | `/api/chats/ws/{chat_id}` | Ask via WebSocket (streaming tokens) |
-| `PATCH` | `/api/chats/{chat_id}/settings` | Update chat settings |
-| `PATCH` | `/api/chats/{chat_id}/status` | Activate / deactivate chat |
-| `PATCH` | `/api/chats/{chat_id}/identity` | Update user/assistant display names |
-| `DELETE` | `/api/chats/{chat_id}` | Delete a chat |
-
-</details>
-
-<details>
-<summary><b>🔍 Misc</b></summary>
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/api/query` | One-shot query against indexed docs |
-| `GET` | `/health` | Health check |
-
-</details>
-
-📘 Full API docs and architecture notes live in [`docs/`](./docs/).
-
----
-
-## 🏗️ Architecture Overview
-
-```
-┌─────────────────────────────────────────────────────┐
-│                    Browser / Client                  │
-└────────────────────┬────────────────────────────────┘
-                     │  HTTP / WebSocket
-┌────────────────────▼────────────────────────────────┐
-│              FastAPI Application Layer               │
-│  ┌──────────┐  ┌──────────┐  ┌───────────────────┐  │
-│  │  Ingest  │  │  Chats   │  │  Knowledge Bases  │  │
-│  └────┬─────┘  └────┬─────┘  └────────┬──────────┘  │
-│       │             │                 │              │
-│  ┌────▼─────────────▼─────────────────▼──────────┐  │
-│  │            RAG Pipeline (Intent-Aware)         │  │
-│  │  ┌─────────────┐   ┌──────────────────────┐   │  │
-│  │  │  Retriever  │   │  Prompt Builder      │   │  │
-│  │  │  (ChromaDB) │   │  (Dynamic Context)   │   │  │
-│  │  └─────────────┘   └──────────────────────┘   │  │
-│  └────────────────────────────────────────────────┘  │
-│                         │                            │
-│               ┌─────────▼──────────┐                 │
-│               │   Ollama (Local)   │                 │
-│               │  qwen2.5:1.5b-inst │                 │
-│               └────────────────────┘                 │
-└─────────────────────────────────────────────────────┘
-        │                        │
-┌───────▼────────┐    ┌──────────▼──────────┐
-│   ChromaDB     │    │      SQLite          │
-│ (Vector Store) │    │  (Chats / KBs meta)  │
-└────────────────┘    └─────────────────────┘
-```
-
----
-
-## 🤝 Contributing
-
-Contributions are very welcome! Here's how to get started:
-
-1. 🍴 Fork the repository
-2. 🌿 Create a feature branch: `git checkout -b feat/amazing-feature`
-3. 💾 Commit your changes: `git commit -m 'feat: add amazing feature'`
-4. 📤 Push to the branch: `git push origin feat/amazing-feature`
-5. 🔃 Open a Pull Request
-
-Please keep pull requests focused and include a clear description of what changed and why.
-
----
-
-## 📄 License
-
-This project is **open source**. See the repository for full license details.
-
----
-
-<div align="center">
-
-Made with ❤️ · Local-first · Privacy-preserving · Multilingual
-
-</div>
+Open source. See repository for details.

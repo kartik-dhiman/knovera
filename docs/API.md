@@ -1,13 +1,27 @@
-# API Contract
+# API Reference
 
-## `POST /api/ingest`
-Upload one or more PDFs (any language).
+All REST endpoints are mounted under `/api` (except `/health`) and return JSON. Validation errors return `422 Unprocessable Entity` (FastAPI/Pydantic) or `400 Bad Request` (`BadRequestError`). Missing resources return `404 Not Found` (`NotFoundError`).
 
-### Request
-- `multipart/form-data`
-- field: `files` (repeatable)
+---
 
-### Response
+## Health
+
+### `GET /health`
+Returns service liveness status.
+
+**Response (`200 OK`):**
+```json
+{ "status": "ok" }
+```
+
+---
+
+## Ingestion & Documents
+
+### `POST /api/ingest`
+Upload one or more PDF files (`multipart/form-data`, repeatable `files` field). All filenames are validated upfront; if any file is not a `.pdf`, the entire batch is rejected atomically before writing to disk. Files are streamed in 1 MB chunks up to `MAX_UPLOAD_MB` (default `50 MB`).
+
+**Response (`200 OK`):**
 ```json
 {
   "items": [
@@ -19,77 +33,108 @@ Upload one or more PDFs (any language).
   ]
 }
 ```
+**Errors:** `400` if no files provided, any file is non-PDF, or a file exceeds `MAX_UPLOAD_MB`.
 
-## `GET /api/documents`
-Returns documents with ingestion state.
+### `GET /api/documents`
+List all documents and their ingestion status (`queued`, `processing`, `ready`, `failed`).
 
-### Response
+**Response (`200 OK`):**
 ```json
 {
   "items": [
     {
       "id": "uuid",
       "name": "book.pdf",
-      "path": "./data/uploads/...",
+      "path": "./data/uploads/uuid_book.pdf",
       "status": "ready",
-      "created_at": "...",
-      "updated_at": "...",
-      "chunk_count": 123,
+      "created_at": "2026-12-12T10:00:00+00:00",
+      "updated_at": "2026-12-12T10:00:04+00:00",
+      "chunk_count": 42,
       "error": null
     }
   ]
 }
 ```
 
-## `DELETE /api/documents/{doc_id}`
-Deletes SQLite record, vector chunks, and uploaded file.
+### `DELETE /api/documents/{doc_id}`
+Deletes ChromaDB vectors, SQLite record, and uploaded PDF file.
 
-### Response
-```json
-{ "deleted": "uuid" }
-```
+**Response (`200 OK`):** `{ "deleted": "uuid" }`  
+**Errors:** `404` if document not found.
 
 ---
 
-## `GET /api/knowledge-bases`
-List all knowledge bases.
+## Knowledge Bases
 
-### Response
+### `GET /api/knowledge-bases`
+List all knowledge bases with document lists and model provenance.
+
+**Response (`200 OK`):**
 ```json
 [
   {
     "id": "uuid",
-    "name": "My KB",
+    "name": "Engineering Docs",
     "document_ids": ["uuid1", "uuid2"],
     "document_names": ["book.pdf", "notes.pdf"],
-    "document_count": 2
+    "document_count": 2,
+    "embedding_model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    "llm_model": "qwen3.5:9b"
   }
 ]
 ```
 
-## `POST /api/knowledge-bases`
-Create a new knowledge base.
+### `POST /api/knowledge-bases`
+Create a new knowledge base (records the currently active `embedding_model` and `llm_model`).
 
-### Request
+**Request:**
 ```json
 {
-  "name": "My KB",
+  "name": "Engineering Docs",
   "document_ids": ["uuid1", "uuid2"]
 }
 ```
 
-## `DELETE /api/knowledge-bases/{kb_id}`
-Delete a knowledge base (documents are not deleted, only the KB mapping).
+### `GET /api/knowledge-bases/{kb_id}`
+Get details for a specific knowledge base (`404` if missing).
+
+### `PATCH /api/knowledge-bases/{kb_id}`
+Update knowledge base name and/or atomically sync `document_ids` (adds new bindings and removes deselected ones).
+
+**Request:**
+```json
+{
+  "name": "Updated Name",
+  "document_ids": ["uuid1"]
+}
+```
+
+### `POST /api/knowledge-bases/{kb_id}/documents`
+Append document IDs to an existing knowledge base.
+
+**Request:**
+```json
+{
+  "document_ids": ["uuid3"]
+}
+```
+
+### `DELETE /api/knowledge-bases/{kb_id}`
+Delete a knowledge base mapping (documents themselves are preserved).
+
+**Response (`200 OK`):** `{ "deleted": "uuid" }`
 
 ---
 
-## `GET /api/chats`
-List chats. Query params: `include_inactive=true|false` (default: false).
+## Chats & WebSocket Streaming
 
-## `POST /api/chats`
-Create a new chat.
+### `GET /api/chats`
+List chats. Query parameter: `include_inactive=true|false` (default `false`).
 
-### Request
+### `POST /api/chats`
+Create a new chat bound either to a `knowledge_base_id` or to ad-hoc `document_ids`.
+
+**Request:**
 ```json
 {
   "title": "New chat",
@@ -100,72 +145,92 @@ Create a new chat.
 }
 ```
 
-## `GET /api/chats/{chat_id}`
-Get chat detail including messages and settings.
+### `GET /api/chats/{chat_id}`
+Return chat metadata, settings, and full `messages` history (each assistant message includes persisted `citations`).
 
-## `POST /api/chats/{chat_id}/ask`
+### `POST /api/chats/{chat_id}/ask`
 Ask a question via HTTP (non-streaming).
 
-### Request
+**Request:**
 ```json
 {
-  "question": "What is X?",
+  "question": "What technologies are used?",
   "citation_mode": true,
   "top_k": 3
 }
 ```
+- Validation: `question` min length `1`; `top_k` integer `1..20`.
 
-### Response
+**Response (`200 OK`):**
 ```json
 {
-  "answer": "...",
+  "answer": "Python and PostgreSQL are used.",
   "citations": [
     {
       "doc_id": "uuid",
       "doc_name": "book.pdf",
-      "page": 12,
+      "page": 1,
       "chunk_index": 0,
-      "score": 0.83
+      "score": 0.83,
+      "excerpt": "Verbatim excerpt from the retrieved chunk..."
     }
   ],
-  "used_chunks": 3,
-  "messages": [...]
+  "used_chunks": 5,
+  "chat_id": "uuid",
+  "messages": [
+    {
+      "role": "user",
+      "content": "What technologies are used?",
+      "created_at": "2026-12-12T10:01:00+00:00",
+      "citations": []
+    },
+    {
+      "role": "assistant",
+      "content": "Python and PostgreSQL are used.",
+      "created_at": "2026-12-12T10:01:02+00:00",
+      "citations": [...]
+    }
+  ]
 }
 ```
 
-## `WS /api/chats/ws/{chat_id}`
-WebSocket endpoint for real-time streaming answers.
+### `WS /api/chats/ws/{chat_id}`
+WebSocket endpoint for real-time token streaming.
 
-### Client sends
+**Client sends:**
 ```json
 {
-  "question": "What is X?",
+  "question": "Summarize the document",
   "citation_mode": true,
   "top_k": 3
 }
 ```
 
-### Server sends (in order)
+**Server emits (in order):**
 1. `{"type": "info", "message": "retrieving context"}`
 2. `{"type": "info", "message": "generating answer"}`
-3. `{"type": "token", "content": "The"}` (repeated per token)
-4. `{"type": "complete", "answer": "...", "citations": [...], "chat_id": "...", "used_chunks": 3}`
+3. `{"type": "token", "content": "..."}` (streamed per token)
+4. `{"type": "complete", "answer": "...", "citations": [...], "used_chunks": 8, "chat_id": "...", "messages": [...]}`
 
-## `PATCH /api/chats/{chat_id}/settings`
-Update chat settings (title, names, citation mode, top_k).
+**Errors:** Validation or domain errors emit `{"error": "message"}` without closing the socket.
 
-## `PATCH /api/chats/{chat_id}/status`
-Set chat status to `active` or `inactive`.
+### `PATCH /api/chats/{chat_id}/settings`
+Update `title`, `user_name`, `assistant_name`, `citation_mode`, or `top_k` (`1..20`).
 
-## `DELETE /api/chats/{chat_id}`
-Delete a chat and its messages.
+### `PATCH /api/chats/{chat_id}/status`
+Set chat `status` to `"active"` or `"inactive"`.
+
+### `DELETE /api/chats/{chat_id}`
+Delete a chat, its document links, and its message history.
 
 ---
 
-## `POST /api/query`
-One-shot query against indexed chunks (no chat history).
+## Stateless Query
 
-### Request
+### `POST /api/query`
+One-shot RAG query against indexed chunks without creating a chat or saving history.
+
+**Request:**
 ```json
 {
   "question": "What is X?",
@@ -175,16 +240,55 @@ One-shot query against indexed chunks (no chat history).
 }
 ```
 
-### Response
+**Response (`200 OK`):**
 ```json
 {
   "answer": "...",
-  "citations": [...],
-  "used_chunks": 3
+  "citations": [
+    {
+      "doc_id": "uuid",
+      "doc_name": "book.pdf",
+      "page": 2,
+      "chunk_index": 1,
+      "score": 0.79,
+      "excerpt": "..."
+    }
+  ],
+  "used_chunks": 5
 }
 ```
 
-## `GET /health`
-```json
-{ "status": "ok" }
-```
+---
+
+## Settings, Model Catalogs & Database Admin
+
+### `GET /api/settings`
+Returns active runtime settings, live database row/chunk counts, and local Ollama model names.
+
+### `PATCH /api/settings`
+Updates runtime settings (`ollama_model`, `ollama_base_url`, `embedding_model`, `retrieval_top_k`, `max_context_chars`, `chunk_size`, `chunk_overlap`), persists changes to `.env`, and reloads `Embedder` if `embedding_model` changed.
+
+**Validation:**
+- `ollama_base_url` must be a valid `http://` or `https://` URL (`400`).
+- `chunk_overlap` must be strictly less than `chunk_size` (`400`).
+- `retrieval_top_k` (`1..20`), `max_context_chars` (`500..32000`), `chunk_size` (`100..20000`), `chunk_overlap` (`>= 0`).
+
+### `GET /api/settings/models`
+Lists local Ollama models (with `size_gb`, `parameter_size`, `quantization`, `family`, `format`) and live downloadable models from `https://ollama.com/library`.
+
+### `POST /api/settings/models/pull`
+Streams NDJSON download progress from Ollama `/api/pull` for `{"model": "<name>"}`.
+
+### `GET /api/settings/embeddings`
+Lists locally cached HuggingFace models (`scan_cache_dir`) and live `sentence-transformers` models from `https://huggingface.co/api/models`.
+
+### `POST /api/settings/embeddings/pull`
+Downloads a HuggingFace embedding model into the local cache for `{"model": "<repo_id>"}`.
+
+### `GET /api/settings/db-inspect`
+Paginated inspector across SQLite and ChromaDB.
+
+**Query Params:** `tab` (`documents` | `knowledge_bases` | `chats` | `chunks`), `limit` (`1..100`, default `25`), `offset` (`>= 0`, default `0`).
+
+### `POST /api/settings/clear-db`
+Clears all ChromaDB vectors, SQLite tables, and uploaded PDFs on disk, returning updated zeroed stats.

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Union
 
 import requests
 
@@ -15,88 +15,106 @@ class LLMClient:
     def __init__(self) -> None:
         self.base_url = settings.ollama_base_url.rstrip("/")
         self.model = settings.ollama_model
+        self.session = requests.Session()
 
-    def generate(self, prompt: str, _retry: bool = False) -> str:
-        """Generate text from the LLM.
-
-        If the request fails with an HTTP 500 (often due to an oversized prompt),
-        retry once with a truncated version of the prompt.  The ``_retry`` flag
-        prevents infinite recursion.
-        """
-        # Local-first default path: Ollama chat endpoint.
-        payload: Dict[str, Any] = {
+    def _build_payload(
+        self, prompt_or_messages: Union[str, List[Dict[str, str]]], stream: bool, max_tokens: int
+    ) -> Dict[str, Any]:
+        messages = (
+            prompt_or_messages
+            if isinstance(prompt_or_messages, list)
+            else [{"role": "user", "content": prompt_or_messages}]
+        )
+        return {
             "model": self.model,
-            "messages": [{"role": "user", "content": prompt}],
-            "stream": False,
+            "messages": messages,
+            "stream": stream,
+            "think": False,
             "options": {
-                "num_predict": 512,   # cap output tokens (not input) — prevents rambling
-                "temperature": 0.3,   # lower = faster, more focused sampling
+                "num_predict": max_tokens,
+                "temperature": 0.0,
             },
         }
 
+    @staticmethod
+    def _truncate_prompt(prompt: str, limit: int = 4000) -> str:
+        if len(prompt) <= limit:
+            return prompt
+        marker = "\n\nQuestion:"
+        idx = prompt.find(marker)
+        if idx != -1 and len(prompt) - idx < limit:
+            head_budget = limit - (len(prompt) - idx)
+            return prompt[:head_budget] + prompt[idx:]
+        return prompt[:limit]
+
+    @staticmethod
+    def _prompt_len(prompt_or_messages: Union[str, List[Dict[str, str]]]) -> int:
+        if isinstance(prompt_or_messages, str):
+            return len(prompt_or_messages)
+        return sum(len(m.get("content", "")) for m in prompt_or_messages)
+
+    @staticmethod
+    def _truncate_payload(
+        prompt_or_messages: Union[str, List[Dict[str, str]]], limit: int = 4000
+    ) -> Union[str, List[Dict[str, str]]]:
+        if isinstance(prompt_or_messages, str):
+            return LLMClient._truncate_prompt(prompt_or_messages, limit=limit)
+        truncated: List[Dict[str, str]] = []
+        for msg in prompt_or_messages:
+            if msg.get("role") == "user" and len(msg.get("content", "")) > limit:
+                truncated.append({"role": "user", "content": msg["content"][:limit]})
+            else:
+                truncated.append(msg)
+        return truncated
+
+    @staticmethod
+    def _should_retry(exc: Exception, prompt_or_messages: Union[str, List[Dict[str, str]]], _retry: bool) -> bool:
+        if _retry or LLMClient._prompt_len(prompt_or_messages) <= 4000:
+            return False
+        if isinstance(exc, requests.HTTPError):
+            status = exc.response.status_code if exc.response is not None else None
+            return status == 500
+        return True
+
+    def generate(
+        self, prompt: Union[str, List[Dict[str, str]]], _retry: bool = False, max_tokens: int = 512
+    ) -> str:
+        """Generate text from the LLM, retrying once with a shortened prompt on failure."""
+        payload = self._build_payload(prompt, stream=False, max_tokens=max_tokens)
+
         try:
-            resp = requests.post(f"{self.base_url}/api/chat", json=payload, timeout=60)
+            resp = self.session.post(f"{self.base_url}/api/chat", json=payload, timeout=120)
             resp.raise_for_status()
             data = resp.json()
             return data.get("message", {}).get("content", "").strip()
-        except requests.HTTPError as http_err:
-            status = http_err.response.status_code if http_err.response else 'unknown'
-            body = http_err.response.text if http_err.response is not None else '<no body>'
-            logger.warning(
-                "LLM HTTP error status=%s url=%s payload_len=%d response=%s",
-                status,
-                self.base_url,
-                len(payload.get('messages', [{}])[0].get('content', '')),
-                body,
-            )
-            # if it was a 500 and we haven't retried yet, try with shortened prompt
-            if status == 500 and not _retry:
-                short = prompt[:4000]
-                logger.warning("Retrying LLM call with truncated prompt (original %d chars)", len(prompt))
-                return self.generate(short, _retry=True)
-            return ""
         except Exception as exc:  # noqa: BLE001
+            plen = self._prompt_len(prompt)
             logger.warning(
-                "LLM call failed (url=%s payload_len=%d) : %s / %s",
+                "LLM call failed (url=%s payload_len=%d): %s / %s",
                 self.base_url,
-                len(prompt),
+                plen,
                 type(exc).__name__,
                 exc,
             )
-            # if not already retried attempt with truncation
-            if not _retry and len(prompt) > 4000:
-                short = prompt[:4000]
-                logger.warning("Retrying LLM call after exception with truncated prompt")
-                return self.generate(short, _retry=True)
+            if self._should_retry(exc, prompt, _retry):
+                short = self._truncate_payload(prompt)
+                logger.warning("Retrying LLM call with shortened prompt (original %d chars)", plen)
+                return self.generate(short, _retry=True, max_tokens=max_tokens)
             return ""
 
-    def generate_stream(self, prompt: str, _retry: bool = False, max_tokens: int = 512):
-        """Stream tokens from the LLM as they arrive.
-        
-        Yields individual tokens from Ollama's streaming response.
-        Falls back to non-streaming retry with truncation on HTTP 500.
-
-        Args:
-            max_tokens: Maximum output tokens. Use 1024 for broad/summary questions.
-        """
-        payload: Dict[str, Any] = {
-            "model": self.model,
-            "messages": [{"role": "user", "content": prompt}],
-            "stream": True,
-            "options": {
-                "num_predict": max_tokens,
-                "temperature": 0.3,
-            },
-        }
+    def generate_stream(
+        self, prompt: Union[str, List[Dict[str, str]]], _retry: bool = False, max_tokens: int = 512
+    ):
+        """Stream tokens from the LLM as they arrive, retrying once with a shortened prompt on failure."""
+        payload = self._build_payload(prompt, stream=True, max_tokens=max_tokens)
+        plen = self._prompt_len(prompt)
 
         try:
-            logger.info("LLM streaming request payload length %d", len(prompt))
-            resp = requests.post(f"{self.base_url}/api/chat", json=payload, timeout=60, stream=True)
+            logger.info("LLM streaming request payload length %d", plen)
+            resp = self.session.post(f"{self.base_url}/api/chat", json=payload, timeout=120, stream=True)
             resp.raise_for_status()
-            logger.info("LLM streaming response status %s", resp.status_code)
-            
-            for line in resp.iter_lines():
-                logger.debug("LLM stream line raw: %r", line)
+
+            for line in resp.iter_lines(chunk_size=1):
                 if not line:
                     continue
                 try:
@@ -104,42 +122,21 @@ class LLMClient:
                     data = json.loads(chunk)
                     token = data.get("message", {}).get("content", "")
                     if token:
-                        logger.debug("LLM yielded token: %s", token)
                         yield token
                 except (ValueError, KeyError) as e:
                     logger.debug("Skipping malformed LLM stream line: %s", e)
-                    # skip malformed lines
-                    pass
-                    
-        except requests.HTTPError as http_err:
-            status = http_err.response.status_code if http_err.response else 'unknown'
-            logger.warning(
-                "LLM streaming HTTP error status=%s url=%s payload_len=%d",
-                status,
-                self.base_url,
-                len(prompt),
-            )
-            # if it was a 500 and we haven't retried, fall back to non-streaming with truncation
-            if status == 500 and not _retry:
-                short = prompt[:4000]
-                logger.warning("Retrying LLM stream with truncated prompt (original %d chars)", len(prompt))
-                yield from self.generate_stream(short, _retry=True)
-            else:
-                return
         except Exception as exc:  # noqa: BLE001
             logger.warning(
-                "LLM streaming failed (url=%s payload_len=%d) : %s / %s",
+                "LLM streaming failed (url=%s payload_len=%d): %s / %s",
                 self.base_url,
-                len(prompt),
+                plen,
                 type(exc).__name__,
                 exc,
             )
-            if not _retry and len(prompt) > 4000:
-                short = prompt[:4000]
-                logger.warning("Retrying LLM stream after exception with truncated prompt")
-                yield from self.generate_stream(short, _retry=True)
-            else:
-                return
+            if self._should_retry(exc, prompt, _retry):
+                short = self._truncate_payload(prompt)
+                logger.warning("Retrying LLM stream with shortened prompt (original %d chars)", plen)
+                yield from self.generate_stream(short, _retry=True, max_tokens=max_tokens)
 
 
 def extractive_fallback(question: str, context: str) -> str:

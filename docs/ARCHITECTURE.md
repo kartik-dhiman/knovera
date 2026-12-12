@@ -1,109 +1,78 @@
-# Architecture
+# Architecture & High-Level Design
 
-## Overview
-This app implements a local-first, multilingual RAG pipeline:
-1. Parse digital-text PDFs (any language)
-2. Chunk text with overlap, respecting language-specific sentence boundaries
-3. Embed chunks using a multilingual embedding model
-4. Store embeddings in a local vector DB
-5. Retrieve top-k chunks for a query
-6. Build prompt context with automatic script detection
-7. Generate a strictly extractive answer with a small LLM
-8. Stream tokens to the client via WebSocket
+Knovera is a local-first, multilingual Retrieval-Augmented Generation (RAG) platform built on **FastAPI**, **SQLite**, **ChromaDB**, **Sentence-Transformers**, and **Ollama**.
 
-## Components
-- `app/api`: REST + WebSocket endpoints for ingest / query / chat / KB management
-- `app/ingestion`: PDF parser, multilingual chunker, embedder, indexing service
-- `app/retrieval`: retriever and context assembly
-- `app/generation`: prompt builder (with language detection) and LLM adapter
-- `app/db`: SQLite metadata + Chroma vector store
-- `app/core`: config, multilingual script detection utilities, text normalisation
-- `app/web`: single-page HTML/CSS/JS UI with real-time streaming
+## High-Level Design (HLD)
 
-## Storage
-- **SQLite** (`documents`, `chats`, `knowledge_bases` tables): document status/metadata, chat history, KB mappings
-- **Chroma collection**: chunk vectors + per-chunk metadata (`doc_id`, `doc_name`, `page`, `chunk_index`)
-- **Filesystem**: uploaded PDFs under `data/uploads`
+![Knovera — High-Level Architecture](architecture-diagram.jpg)
 
-## Multilingual Pipeline
+## Documentation Map
 
-### Script Detection (`app/core/utils.py`)
-- `detect_scripts(text)` — scans text against 24 Unicode block ranges and returns the set of detected scripts
-- `script_preservation_note(text)` — generates a prompt-ready note listing which scripts must be cited verbatim
+| Document | Scope |
+|---|---|
+| [RAG_PIPELINE.md](RAG_PIPELINE.md) | PDF ingestion, multilingual chunking, dynamic retrieval, negative-grounding prompt rules, Ollama streaming, and `sanitize_llm_answer()` |
+| [FRONTEND.md](FRONTEND.md) | Browser SPA (`app.js`, `markdown.js`, `settings.js`), 60fps streaming, line-by-line Markdown parser, and WebSocket recovery |
+| [API.md](API.md) | Complete REST & WebSocket API reference with schemas, validation rules, and error responses |
+| [RUNBOOK.md](RUNBOOK.md) | Local setup, Ollama configuration, troubleshooting, and database reset |
 
-### Sentence Splitting (`app/ingestion/chunker.py`)
-The chunker uses a universal regex that handles terminators for:
-- **Latin**: `. ! ?`
-- **Devanagari**: `।` (purna viram) `॥` (double danda)
-- **CJK**: `。！？` (fullwidth punctuation)
-- **Arabic / Urdu**: `۔`
-- **Khmer**: `។`, **Myanmar**: `။`, **Tibetan**: `།` `༎`
-- **Armenian**: `։` `՞`, **Ethiopic**: `።` `፧`
-- Other scripts that use Latin punctuation (Cyrillic, Korean, etc.) are handled by the standard `.!?` rules
+---
 
-### Embedding (`app/ingestion/embedder.py`)
-- Default model: `paraphrase-multilingual-MiniLM-L12-v2` (50+ languages)
-- All text is NFKC-normalised before encoding
-- Embeddings are L2-normalised for cosine similarity search
+## End-to-End Query & Streaming Flow
 
-### Prompt Building (`app/generation/prompt_builder.py`)
-- Strictly extractive: the LLM is forbidden from using pre-trained knowledge
-- Auto-detects scripts in context/question and adds a targeted preservation note
-- Citation format (`[[KB_EXACT]]...[[/KB_EXACT]]`) with matched-pair enforcement
-- Falls back to "I could not find an answer" when context is insufficient
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as Browser (app.js + markdown.js)
+    participant WS as FastAPI WS (/api/chats/ws/{id})
+    participant Chat as ChatService
+    participant RAG as rag_pipeline + Retriever
+    participant LLM as prompt_builder + LLMClient
+    participant DB as SQLite & ChromaDB
 
-## Ingestion Flow
-1. User uploads PDF(s) to `/api/ingest`
-2. File is saved to disk
-3. Row inserted into SQLite with status `queued`
-4. Background ingestion task runs:
-   - Extract text per page with PyMuPDF (any Unicode text)
-   - NFKC-normalise text
-   - Chunk with language-aware sentence splitting
-   - Embed chunks via multilingual sentence-transformers
-   - Upsert vectors + metadata to Chroma
-   - Mark document `ready` with `chunk_count`
+    User->>UI: Submit question
+    UI->>WS: JSON {question, citation_mode, top_k}
+    WS->>WS: Validate ChatAskRequest & non-empty question
+    WS-->>UI: {"type": "info", "message": "retrieving context"}
 
-## Query Flow
-1. User sends question via WebSocket (`/api/chats/ws/{chat_id}`)
-2. **Intent Analysis**: Question is scanned (`is_broad_question`) to see if it requests a summary/overview
-3. Query is embedded using the same multilingual model
-4. **Dynamic Context Allocation**: 
-   - Standard questions retrieve `top_k=3` chunks and budget 3500 chars (optimised for speed)
-   - Broad "summary" questions automatically boost to `top_k=6` and budget 6000 chars (optimised for coverage)
-   - The LLM's `num_predict` window is expanded to 1024 tokens for broad questions to prevent cut-offs
-5. Top-k chunks retrieved from Chroma and context is assembled
-6. Script detection runs on context → adds preservation notes if non-Latin found
-7. Strictly extractive prompt built (instructs LLM to understand intent without hallucinating)
-8. LLM generates answer via Ollama (streamed through a thread pool to avoid blocking the event loop)
-9. Tokens sent to client as they arrive; on completion, formatted with markdown/citations
-10. If Ollama fails/unavailable, extractive fallback answer is returned
+    WS->>Chat: prepare_turn(chat_id, question, top_k, citation_mode)
+    Chat->>DB: Verify active chat, auto-derive title if default, save user message
+    Chat->>RAG: resolve_chat_doc_ids() -> prepare_rag_prompt()
+    RAG->>RAG: is_broad_question() -> effective_top_k & context budget
+    RAG->>DB: Embed query -> ChromaDB cosine search (filtered by doc_ids)
+    RAG->>LLM: build_messages(question, context, citation_mode)
+    WS-->>UI: {"type": "info", "message": "generating answer"}
 
-## Citation Mode
-- Controlled by `citation_mode` per chat or per query
-- When enabled:
-  - Prompt enforces `[[KB_EXACT]]` blocks with verbatim excerpts
-  - Script characters are preserved exactly (Devanagari, Arabic, CJK, etc.)
-  - API response returns chunk-level citations with scores
-- When disabled:
-  - Prompt requests plain answer
-  - API returns empty citation list
+    WS->>Chat: stream_tokens(prompt, max_tokens)
+    Chat->>LLM: Ollama /api/chat (stream=true, think=false, temperature=0.0)
+    loop Every token (chunk_size=1)
+        LLM-->>Chat: token via asyncio.Queue
+        Chat-->>WS: token
+        WS-->>UI: {"type": "token", "content": token}
+        UI->>UI: 60fps rAF tick -> formatStreamingContent()
+    end
 
-## Streaming Architecture
-- The LLM client uses synchronous `requests` with `iter_lines()`
-- To avoid blocking the async event loop, the stream runs in a thread pool
-- Tokens are pushed to an `asyncio.Queue` via `call_soon_threadsafe`
-- The WebSocket handler awaits the queue, sending each token immediately
+    WS->>Chat: finalize_turn(chat_id, question, answer, context, chunks)
+    Chat->>LLM: sanitize_llm_answer() (fallback to extractive_fallback if empty)
+    Chat->>RAG: build_citations(chunks) with excerpt[:320]
+    Chat->>DB: Save assistant message + citations_json
+    WS-->>UI: {"type": "complete", "answer", "citations", "messages"}
+    UI->>UI: renderAssistantMessageHtml(answer, citations)
+```
 
-## Performance Notes
-- Multilingual embedding model (~120 MB) — fast on CPU, supports 50+ languages
-- `top_k=3` and `max_context_chars=3500` keep prompts compact for fast generation
-- `qwen2.5:1.5b-instruct` balances speed and quality on local hardware
-- Large PDFs are handled asynchronously via background tasks
-- Per-token logging is set to DEBUG to avoid I/O overhead
+---
 
-## Current Limitations
-- No OCR (digital-text PDFs only)
-- No auth / multi-user namespaces
-- No reranker / hybrid retrieval yet
-- Token-level streaming on HTTP fallback is not supported (WebSocket only)
+## Core & Storage Overview
+
+### Dependency Injection & Configuration (`app/core/`)
+- **`config.py`**: Pydantic `BaseSettings` reading `.env` (`APP_NAME`, `DATA_DIR`, `UPLOAD_DIR`, `CHROMA_DIR`, `SQLITE_PATH`, `EMBEDDING_MODEL`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `RETRIEVAL_TOP_K`, `MAX_CONTEXT_CHARS`, `MAX_UPLOAD_MB`).
+- **`container.py`**: `ServiceContainer` wires singletons (`SQLiteStore`, `VectorStore`, `Embedder`, `Retriever`, `LLMClient`) and domain services (`DocumentService`, `KnowledgeBaseService`, `ChatService`, `SettingsService`, `ModelCatalogService`, `DatabaseAdminService`).
+- **`exceptions.py`**: Typed `AppError` hierarchy (`BadRequestError` -> `400`, `NotFoundError` -> `404`, `InternalError` -> `500`) handled centrally in `app/main.py`.
+
+### Storage Schema (`app/db/`)
+- **`documents`**: `id`, `name`, `path`, `status` (`queued` | `processing` | `ready` | `failed`), `chunk_count`, `error`, `created_at`, `updated_at`.
+- **`knowledge_bases`**: `id`, `name`, `embedding_model`, `llm_model`, `created_at`, `updated_at`.
+- **`knowledge_base_documents`**: many-to-many KB-to-document mappings synced atomically on update.
+- **`chats`**: `id`, `title`, `knowledge_base_id`, `user_name`, `assistant_name`, `citation_mode`, `top_k`, `status` (`active` | `inactive`), `created_at`, `updated_at`.
+- **`chat_documents`**: ad-hoc document bindings when a chat is not bound to a KB.
+- **`chat_messages`**: `id`, `chat_id`, `role`, `content`, `created_at`, `citations_json` (auto-migrated via `ALTER TABLE` on startup).
+- **ChromaDB (`data/chroma`)**: L2-normalized chunk embeddings with `doc_id`, `doc_name`, `page`, and `chunk_index` metadata.

@@ -3,7 +3,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List
 
-import fitz
+import pymupdf
+
+from app.core.utils import normalize_text
 
 
 @dataclass
@@ -14,9 +16,8 @@ class PageText:
 
 def extract_pdf_pages(pdf_path: str) -> List[PageText]:
     pages: List[PageText] = []
-    from app.core.utils import normalize_text
 
-    with fitz.open(pdf_path) as doc:
+    with pymupdf.open(pdf_path) as doc:
         for page_idx, page in enumerate(doc):
             raw = page.get_text("text") or ""
             text = normalize_text(raw)

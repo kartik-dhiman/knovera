@@ -18,10 +18,11 @@ class Settings(BaseSettings):
 
     llm_provider: str = "ollama"
     ollama_base_url: str = "http://localhost:11434"
-    ollama_model: str = "qwen2.5:1.5b-instruct"
+    ollama_model: str = "qwen3.5:9b"
 
     retrieval_top_k: int = 3
     max_context_chars: int = 3500
+    max_upload_mb: int = 50
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

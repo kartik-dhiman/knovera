@@ -1,3 +1,6 @@
+import { escapeHtml, formatMessageContent, formatStreamingContent, renderAssistantMessageHtml, waveLoaderHtml } from './js/markdown.js?v=28';
+import { initSettingsHandlers } from './js/settings.js?v=28';
+
 let currentChatId = null;
 let currentView = 'chats';
 let kbCache = [];
@@ -5,22 +8,58 @@ let kbCache = [];
 /* websocket used for socket-based chat queries */
 let chatWs = null;
 let chatWsReady = false;
+let chatWsChatId = null;
+
+function recoverFailedTurn(errorMsg) {
+  const typingRow = document.getElementById('typingRow');
+  if (typingRow) typingRow.remove();
+
+  const box = document.getElementById('chatMessages');
+  const streamContent = box && box.querySelector('.msg-content[data-is-streaming="true"]');
+  if (streamContent) {
+    streamContent.removeAttribute('data-is-streaming');
+    const row = document.getElementById('streamingRow');
+    if (row) row.removeAttribute('id');
+  }
+
+  if (box && errorMsg) {
+    const errRow = document.createElement('div');
+    errRow.className = 'message-row assistant';
+    errRow.innerHTML = `
+      <div class="message assistant">
+        <div class="msg-role">${escapeHtml(currentAssistantName)}</div>
+        <div class="msg-content"><div class="msg-inline-error">${escapeHtml(errorMsg)}</div></div>
+      </div>`;
+    box.appendChild(errRow);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  resetStreamState();
+  isAwaitingResponse = false;
+  syncSendButtons();
+}
 
 function openChatSocket(chatId) {
   if (chatWs) {
-    chatWs.close();
+    const prev = chatWs;
     chatWs = null;
     chatWsReady = false;
+    chatWsChatId = null;
+    prev.close();
   }
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-  chatWs = new WebSocket(`${scheme}://${location.host}/api/chats/ws/${chatId}`);
+  const ws = new WebSocket(`${scheme}://${location.host}/api/chats/ws/${chatId}`);
+  chatWs = ws;
+  chatWsChatId = chatId;
 
-  chatWs.addEventListener('open', () => {
+  ws.addEventListener('open', () => {
+    if (ws !== chatWs) return;
     console.log('WebSocket opened for chat', chatId);
     chatWsReady = true;
   });
 
-  chatWs.addEventListener('message', (ev) => {
+  ws.addEventListener('message', (ev) => {
+    if (ws !== chatWs || chatWsChatId !== currentChatId) return;
     let data;
     try {
       data = JSON.parse(ev.data);
@@ -30,18 +69,101 @@ function openChatSocket(chatId) {
     handleWsMessage(data);
   });
 
-  chatWs.addEventListener('close', () => {
+  ws.addEventListener('close', () => {
+    if (ws !== chatWs) return;
     console.log('WebSocket closed');
     chatWs = null;
     chatWsReady = false;
+    chatWsChatId = null;
+    if (isAwaitingResponse) {
+      recoverFailedTurn('Connection interrupted while generating answer. Please try again.');
+    }
   });
 
-  chatWs.addEventListener('error', (ev) => {
+  ws.addEventListener('error', (ev) => {
+    if (ws !== chatWs) return;
     console.error('WebSocket error', ev);
+    if (isAwaitingResponse) {
+      recoverFailedTurn('WebSocket error occurred. Please try again.');
+    }
+  });
+}
+
+let isAwaitingResponse = false;
+let streamTargetText = '';
+let streamDisplayedLen = 0;
+let streamRafId = 0;
+let streamPendingComplete = null;
+
+function resetStreamState() {
+  if (streamRafId) {
+    cancelAnimationFrame(streamRafId);
+    streamRafId = 0;
+  }
+  streamTargetText = '';
+  streamDisplayedLen = 0;
+  streamPendingComplete = null;
+}
+
+function finalizeStream(data) {
+  const box = document.getElementById('chatMessages');
+  const streamContent = box && box.querySelector('.msg-content[data-is-streaming="true"]');
+  if (streamContent) {
+    const finalRaw = (data && data.answer) || streamTargetText || '';
+    const citations = (data && data.citations) || [];
+    streamContent.innerHTML = renderAssistantMessageHtml(finalRaw, citations);
+    streamContent.removeAttribute('data-is-streaming');
+    const row = document.getElementById('streamingRow');
+    if (row) row.removeAttribute('id');
+  }
+
+  const typingRow = document.getElementById('typingRow');
+  if (typingRow) typingRow.remove();
+
+  resetStreamState();
+  if (data && data.citations) renderCitations(data.citations);
+  isAwaitingResponse = false;
+  syncSendButtons();
+  if (data && data.chat_id) refreshChats();
+}
+
+function scheduleStreamTick() {
+  if (streamRafId) return;
+  streamRafId = requestAnimationFrame(() => {
+    streamRafId = 0;
+    const box = document.getElementById('chatMessages');
+    const activeStream = box && box.querySelector('.msg-content[data-is-streaming="true"]');
+    if (!activeStream) {
+      resetStreamState();
+      return;
+    }
+
+    const remaining = streamTargetText.length - streamDisplayedLen;
+    if (remaining > 0) {
+      const step = streamPendingComplete
+        ? Math.max(3, Math.ceil(remaining / 4))
+        : Math.max(1, Math.ceil(remaining / 8));
+      streamDisplayedLen = Math.min(streamTargetText.length, streamDisplayedLen + step);
+
+      const slice = streamTargetText.slice(0, streamDisplayedLen);
+      activeStream.innerHTML = `${formatStreamingContent(slice)}<span class="stream-cursor" aria-hidden="true"></span>`;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    if (streamDisplayedLen < streamTargetText.length) {
+      scheduleStreamTick();
+    } else if (streamPendingComplete) {
+      finalizeStream(streamPendingComplete);
+    }
   });
 }
 
 function handleWsMessage(data) {
+  if (data.error) {
+    recoverFailedTurn(data.error);
+    return;
+  }
+
   // ── "info" status messages (retrieving / generating) ──────────────────────
   if (data.type === "info") {
     const typingRow = document.getElementById('typingRow');
@@ -54,15 +176,16 @@ function handleWsMessage(data) {
 
   // ── Streaming token ────────────────────────────────────────────────────────
   if (data.type === "token") {
-    const box = document.getElementById('chatMessages');  // FIX: was 'messages'
+    const box = document.getElementById('chatMessages');
     if (!box) return;
 
-    let streamEl = box.querySelector('.message-text[data-is-streaming="true"]');
+    let streamContent = box.querySelector('.msg-content[data-is-streaming="true"]');
 
-    if (!streamEl) {
-      // First token: replace the typing-dots placeholder with a real bubble
+    if (!streamContent) {
       const typingRow = document.getElementById('typingRow');
       if (typingRow) typingRow.remove();
+
+      resetStreamState();
 
       const msgRow = document.createElement('div');
       msgRow.className = 'message-row assistant';
@@ -70,58 +193,38 @@ function handleWsMessage(data) {
       msgRow.innerHTML = `
         <div class="message assistant">
           <div class="msg-role">${escapeHtml(currentAssistantName)}</div>
-          <div class="msg-content"><div class="message-text" data-is-streaming="true"></div></div>
+          <div class="msg-content" data-is-streaming="true"></div>
         </div>`;
       box.appendChild(msgRow);
-      streamEl = msgRow.querySelector('.message-text[data-is-streaming="true"]');
+      streamContent = msgRow.querySelector('.msg-content[data-is-streaming="true"]');
     }
 
-    // Accumulate raw text; render as plain text while streaming for performance
-    streamEl.dataset.rawText = (streamEl.dataset.rawText || '') + data.content;
-    streamEl.textContent = streamEl.dataset.rawText;
-    box.scrollTop = box.scrollHeight;
+    streamTargetText += data.content;
+    scheduleStreamTick();
     return;
   }
 
   // ── Complete ───────────────────────────────────────────────────────────────
   if (data.type === "complete") {
-    const box = document.getElementById('chatMessages');  // FIX: was 'messages'
-
-    // Finalize the streaming bubble IN-PLACE: apply full markdown/citation render
-    const streamEl = box && box.querySelector('.message-text[data-is-streaming="true"]');
-    if (streamEl) {
-      const raw = streamEl.dataset.rawText || streamEl.textContent || '';
-      // Replace the plain-text div with the fully-formatted msg-content
-      const parent = streamEl.closest('.message');
-      if (parent) {
-        const content = parent.querySelector('.msg-content');
-        if (content) content.innerHTML = formatMessageContent(raw);
-      }
-      streamEl.removeAttribute('data-is-streaming');
-      delete streamEl.dataset.rawText;
+    if (streamDisplayedLen < streamTargetText.length) {
+      streamPendingComplete = data;
+      scheduleStreamTick();
+    } else {
+      finalizeStream(data);
     }
-
-    // Remove any leftover typing row
-    const typingRow = document.getElementById('typingRow');
-    if (typingRow) typingRow.remove();
-
-    // Render citations sidebar
-    if (data.citations) renderCitations(data.citations);
-
-    // Refresh chat list (title auto-update etc) — but do NOT re-render messages
-    if (data.chat_id) refreshChats();
     return;
   }
 
   // ── Legacy fallback (non-streaming HTTP response) ─────────────────────────
   const typingRow = document.getElementById('typingRow');
   if (typingRow) typingRow.remove();
+  isAwaitingResponse = false;
+  syncSendButtons();
   if (data.messages) renderChatWithTyping(data.messages);
   if (data.citations) renderCitations(data.citations);
   if (data.chat_id) refreshChats();
 }
 
-let activeTheme = 'light';
 let currentUserName = 'User';
 let currentAssistantName = 'Assistant';
 let showInactiveChats = false;
@@ -149,31 +252,7 @@ function syncChatWorkspace() {
   if (empty) empty.classList.toggle('d-none', hasChat);
   if (convo) convo.classList.toggle('d-none', !hasChat);
   if (stage) stage.classList.toggle('is-empty', !hasChat);
-  syncBrandPlacement();
   syncSendButtons();
-}
-
-function restartHeroTyping() {
-  const title = document.querySelector('#heroBrandSection .brand-title-typed');
-  if (!title) return;
-  title.classList.remove('typing-active');
-  void title.offsetWidth;
-  title.classList.add('typing-active');
-}
-
-function syncBrandPlacement() {
-  const sidebarBrand = document.getElementById('sidebarBrandSection');
-  const heroBrand = document.getElementById('heroBrandSection');
-  const showHero = currentView === 'chats' && !currentChatId;
-
-  if (sidebarBrand) {
-    sidebarBrand.classList.toggle('d-none', showHero);
-  }
-  if (heroBrand) {
-    heroBrand.classList.toggle('d-none', !showHero);
-    heroBrand.setAttribute('aria-hidden', showHero ? 'false' : 'true');
-    if (showHero) restartHeroTyping();
-  }
 }
 
 function syncSendButtons() {
@@ -186,8 +265,18 @@ function syncSendButtons() {
   const chatInput = document.getElementById('question');
   const askBtn = document.getElementById('askBtn');
   if (chatInput && askBtn) {
-    askBtn.disabled = !chatInput.value.trim();
+    askBtn.disabled = isAwaitingResponse || !chatInput.value.trim();
   }
+}
+
+function clearActiveChat() {
+  currentChatId = null;
+  isAwaitingResponse = false;
+  resetStreamState();
+  document.getElementById('activeChatTitle').textContent = '';
+  document.getElementById('chatMessages').innerHTML = '';
+  syncChatHeaderActions();
+  syncChatWorkspace();
 }
 
 function syncQuickKbHint() {
@@ -198,15 +287,10 @@ function syncQuickKbHint() {
 }
 
 function openCenteredNewChatInput() {
-  currentChatId = null;
-  document.getElementById('activeChatTitle').textContent = '';
-  document.getElementById('chatMessages').innerHTML = '';
-  closeNewChatModal();
+  clearActiveChat();
   closeChatSettingsModal();
   closeAdditionalInfoModal();
   setView('chats');
-  syncChatHeaderActions();
-  syncChatWorkspace();
   const input = document.getElementById('quickQuestionInput');
   if (input) {
     input.value = '';
@@ -217,49 +301,36 @@ function openCenteredNewChatInput() {
   syncSendButtons();
 }
 
-function setNewChatModalOpen(isOpen) {
-  const modal = document.getElementById('newChatModal');
+function setModalOpen(modalId, isOpen) {
+  const modal = document.getElementById(modalId);
   if (!modal) return;
-  if (isOpen) {
-    modal.classList.remove('d-none');
-    modal.style.display = 'flex';
-    modal.setAttribute('aria-hidden', 'false');
-  } else {
-    modal.classList.add('d-none');
-    modal.style.display = 'none';
-    modal.setAttribute('aria-hidden', 'true');
-  }
+  modal.classList.toggle('d-none', !isOpen);
+  modal.style.display = isOpen ? 'flex' : 'none';
+  modal.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
 }
 
 function setChatSettingsModalOpen(isOpen) {
-  const modal = document.getElementById('chatSettingsModal');
-  if (!modal) return;
-  if (isOpen) {
-    modal.classList.remove('d-none');
-    modal.style.display = 'flex';
-    modal.setAttribute('aria-hidden', 'false');
-  } else {
-    modal.classList.add('d-none');
-    modal.style.display = 'none';
-    modal.setAttribute('aria-hidden', 'true');
-  }
+  setModalOpen('chatSettingsModal', isOpen);
 }
 
 function setAdditionalInfoModalOpen(isOpen) {
-  const modal = document.getElementById('additionalInfoModal');
-  if (!modal) return;
-  if (isOpen) {
-    modal.classList.remove('d-none');
-    modal.style.display = 'flex';
-    modal.setAttribute('aria-hidden', 'false');
-  } else {
-    modal.classList.add('d-none');
-    modal.style.display = 'none';
-    modal.setAttribute('aria-hidden', 'true');
-  }
+  const panel = document.getElementById('additionalInfoModal');
+  if (!panel) return;
+  panel.classList.toggle('d-none', !isOpen);
+  panel.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
 }
 
-function normalizeTopK(value, fallback = 5) {
+function setGeneralSettingsModalOpen(isOpen) {
+  setModalOpen('generalSettingsModal', isOpen);
+}
+
+function toggleSourcesPanel() {
+  const panel = document.getElementById('additionalInfoModal');
+  if (!panel) return;
+  setAdditionalInfoModalOpen(panel.classList.contains('d-none'));
+}
+
+function normalizeTopK(value, fallback = 3) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(1, Math.min(20, Math.floor(parsed)));
@@ -269,168 +340,20 @@ function setView(view) {
   currentView = view;
   document.getElementById('chatsView').classList.toggle('d-none', view !== 'chats');
   document.getElementById('kbView').classList.toggle('d-none', view !== 'kb');
-  document.getElementById('leftChatsPanel').classList.toggle('d-none', view !== 'chats');
+  document.getElementById('settingsView').classList.toggle('d-none', view !== 'settings');
+  document.getElementById('leftChatsPanel').classList.toggle('d-none', view === 'kb');
   document.getElementById('leftKbPanel').classList.toggle('d-none', view !== 'kb');
-  document.getElementById('menuChatsBtn').classList.toggle('btn-primary', view === 'chats');
-  document.getElementById('menuChatsBtn').classList.toggle('btn-outline-primary', view !== 'chats');
-  document.getElementById('menuKbBtn').classList.toggle('btn-primary', view === 'kb');
-  document.getElementById('menuKbBtn').classList.toggle('btn-outline-primary', view !== 'kb');
-  syncBrandPlacement();
-}
-
-function applyTheme(theme) {
-  activeTheme = theme === 'dark' ? 'dark' : 'light';
-  document.documentElement.setAttribute('data-theme', activeTheme);
-  document.body.setAttribute('data-theme', activeTheme);
-  document.documentElement.style.colorScheme = activeTheme;
-  localStorage.setItem('rag_theme', activeTheme);
-  const btn = document.getElementById('themeToggleBtn');
-  btn.dataset.theme = activeTheme;
-  btn.title = activeTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
-  btn.setAttribute('aria-pressed', activeTheme === 'dark' ? 'true' : 'false');
-  const label = document.getElementById('themeToggleLabel');
-  if (label) label.textContent = activeTheme === 'dark' ? 'Dark' : 'Light';
-}
-
-function toggleTheme() {
-  applyTheme(activeTheme === 'dark' ? 'light' : 'dark');
+  const chatsBtn = document.getElementById('menuChatsBtn');
+  const kbBtn = document.getElementById('menuKbBtn');
+  chatsBtn.classList.toggle('is-active', view === 'chats');
+  chatsBtn.setAttribute('aria-selected', view === 'chats' ? 'true' : 'false');
+  kbBtn.classList.toggle('is-active', view === 'kb');
+  kbBtn.setAttribute('aria-selected', view === 'kb' ? 'true' : 'false');
 }
 
 function selectedDocumentIds() {
   return Array.from(document.querySelectorAll('input[name="docSelect"]:checked')).map((el) => el.value);
 }
-
-function escapeHtml(text) {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
-function formatMessageContent(raw) {
-  if (!raw) return '<p></p>';
-
-  // ── 1. Extract KB_EXACT blocks before any escaping ──────────────────────
-  const exactBlocks = [];
-  let text = raw.replace(/\[\[KB_EXACT\]\]([\s\S]*?)\[\[\/KB_EXACT\]\]/gi, (_, block) => {
-    const lines = String(block || '')
-      .split('\n')
-      .map(l => l.trim())
-      .filter(Boolean);
-
-    if (!lines.length) return '';
-
-    // Group lines as source-header vs excerpt
-    const bodyHtml = lines.map(line => {
-      if (/^\[(?:Source|source|स्रोत):/i.test(line)) {
-        return `<div class="kb-source-tag">${escapeHtml(line)}</div>`;
-      }
-      return `<div class="kb-exact-line">"${escapeHtml(line)}"</div>`;
-    }).join('');
-
-    const html = `
-      <details class="kb-exact">
-        <summary>
-          <span class="kb-exact-icon">📄</span>
-          Source excerpt from document
-        </summary>
-        <div class="kb-exact-body">${bodyHtml}</div>
-      </details>`;
-    const token = `__KBEXACT${exactBlocks.length}__`;
-    exactBlocks.push({ token, html });
-    return `\n\n${token}\n\n`;
-  });
-
-  // Strip any orphaned / unmatched [[KB_EXACT]] or [[/KB_EXACT]] tags
-  // (small models sometimes emit a closing tag without the opening, or vice versa)
-  text = text
-    .replace(/\[\[KB_EXACT\]\]/gi, '')
-    .replace(/\[\[\/KB_EXACT\]\]/gi, '');
-
-  // ── 2. Escape HTML in non-block text ────────────────────────────────────
-  // Split on the tokens so we don't escape them
-  const parts = text.split(/(__KBEXACT\d+__)/);
-  const processedParts = parts.map(part => {
-    if (/^__KBEXACT\d+__$/.test(part)) return part; // leave token untouched
-    return escapeHtml(part);
-  });
-  text = processedParts.join('');
-
-  // ── 3. Inline markdown ───────────────────────────────────────────────────
-  text = text
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
-
-  // ── 4. Source tag lines  e.g. [Source: doc | page 2] ────────────────────
-  text = text.replace(
-    /(^|\n)(\[(?:Source|source|स्रोत):[^\]\n]+\])/g,
-    '$1<span class="msg-source">$2</span>'
-  );
-
-  // ── 5. Convert to structured HTML blocks ────────────────────────────────
-  const blocks = text.split(/\n{2,}/);
-  const htmlBlocks = blocks.map(block => {
-    const trimmed = block.trim();
-    if (!trimmed) return '';
-
-    // KB_EXACT placeholder — returned as-is to be replaced later
-    if (/^__KBEXACT\d+__$/.test(trimmed)) return trimmed;
-
-    // Numbered list  (lines starting with "1. " "2. " etc)
-    const numberedLines = trimmed.split('\n').filter(l => /^\d+\.\s/.test(l.trim()));
-    if (numberedLines.length >= 2 || (numberedLines.length === 1 && trimmed.split('\n').length === 1)) {
-      const items = trimmed.split('\n')
-        .filter(l => /^\d+\.\s/.test(l.trim()))
-        .map(l => `<li>${l.replace(/^\d+\.\s+/, '')}</li>`)
-        .join('');
-      if (items) return `<ol class="msg-list">${items}</ol>`;
-    }
-
-    // Bullet list  (lines starting with "- " or "• " or "* ")
-    const bulletLines = trimmed.split('\n').filter(l => /^[-•*]\s/.test(l.trim()));
-    if (bulletLines.length >= 1 && bulletLines.length === trimmed.split('\n').filter(l => l.trim()).length) {
-      const items = trimmed.split('\n')
-        .filter(l => l.trim())
-        .map(l => `<li>${l.replace(/^[-•*]\s+/, '')}</li>`)
-        .join('');
-      return `<ul class="msg-list">${items}</ul>`;
-    }
-
-    // Mixed block with some bullet lines
-    const lines = trimmed.split('\n');
-    const hasBullets = lines.some(l => /^[-•*]\s/.test(l.trim()) || /^\d+\.\s/.test(l.trim()));
-    if (hasBullets) {
-      const listItems = lines
-        .filter(l => l.trim())
-        .map(l => {
-          if (/^[-•*]\s/.test(l.trim())) return `<li>${l.replace(/^[-•*]\s+/, '')}</li>`;
-          if (/^\d+\.\s/.test(l.trim())) return `<li>${l.replace(/^\d+\.\s+/, '')}</li>`;
-          return `<p>${l}</p>`;
-        })
-        .join('');
-      return `<ul class="msg-list">${listItems}</ul>`;
-    }
-
-    // Plain paragraph — join internal newlines as <br>
-    return `<p>${trimmed.replace(/\n/g, '<br>')}</p>`;
-  });
-
-  let html = htmlBlocks.join('');
-
-  // ── 6. Reinject KB_EXACT blocks ─────────────────────────────────────────
-  for (const block of exactBlocks) {
-    html = html
-      .replace(`<p>${block.token}</p>`, block.html)
-      .replace(`<ol class="msg-list"><li>${block.token}</li></ol>`, block.html)
-      .replace(block.token, block.html);
-  }
-
-  return html || '<p></p>';
-}
-
 
 function makeMessageNode(msg) {
   const row = document.createElement('div');
@@ -438,9 +361,13 @@ function makeMessageNode(msg) {
   const roleLabel = msg.role === 'user' ? currentUserName : currentAssistantName;
   const bubble = document.createElement('div');
   bubble.className = `message ${msg.role}`;
+  const contentHtml =
+    msg.role === 'assistant'
+      ? renderAssistantMessageHtml(msg.content || '', msg.citations || [])
+      : formatMessageContent(msg.content || '');
   bubble.innerHTML = `
     <div class="msg-role">${escapeHtml(roleLabel)}</div>
-    <div class="msg-content">${formatMessageContent(msg.content || '')}</div>
+    <div class="msg-content">${contentHtml}</div>
   `;
   row.appendChild(bubble);
   return row;
@@ -457,7 +384,10 @@ function renderMessages(messages) {
   for (const msg of messages) {
     box.appendChild(makeMessageNode(msg));
   }
-  box.scrollTop = box.scrollHeight;
+  box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
+  requestAnimationFrame(() => {
+    box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
+  });
 }
 
 function addTypingPlaceholder() {
@@ -468,9 +398,7 @@ function addTypingPlaceholder() {
   row.innerHTML = `
     <div class="message assistant">
       <div class="msg-role">${escapeHtml(currentAssistantName)}</div>
-      <div class="msg-content">
-        <span class="typing-dots"><span></span><span></span><span></span></span>
-      </div>
+      <div class="msg-content">${waveLoaderHtml()}</div>
     </div>
   `;
   box.appendChild(row);
@@ -547,10 +475,11 @@ function renderCitations(citations) {
 }
 
 async function refreshDocs(preselectedIds = null) {
-  const res = await fetch('/api/documents');
-  const data = await res.json();
   const wrap = document.getElementById('docsChecklist');
   const selectedNow = preselectedIds ? new Set(preselectedIds) : new Set(selectedDocumentIds());
+  if (wrap) wrap.innerHTML = waveLoaderHtml('Loading documents...');
+  const res = await fetch('/api/documents');
+  const data = await res.json();
   wrap.innerHTML = '';
 
   for (const doc of data.items || []) {
@@ -561,16 +490,16 @@ async function refreshDocs(preselectedIds = null) {
 
     let deleteBtn = '';
     if (doc.status === 'ready') {
-      deleteBtn = `<button type="button" class="btn btn-sm btn-outline-danger delete-doc-btn" data-doc-id="${doc.id}" title="Delete document">×</button>`;
+      deleteBtn = `<button type="button" class="btn btn-sm btn-outline-danger delete-doc-btn" data-doc-id="${escapeHtml(String(doc.id))}" title="Delete document">×</button>`;
     }
 
     row.innerHTML = `
       <span class="small text-truncate">
-        <input class="form-check-input me-2" type="checkbox" name="docSelect" value="${doc.id}" ${disabled} ${checked} />
-        ${doc.name}
+        <input class="form-check-input me-2" type="checkbox" name="docSelect" value="${escapeHtml(String(doc.id))}" ${disabled} ${checked} />
+        ${escapeHtml(doc.name || '')}
       </span>
       <div class="d-flex align-items-center gap-2">
-        <span class="badge ${doc.status === 'ready' ? 'text-bg-success' : 'text-bg-secondary'}">${doc.status}</span>
+        <span class="badge ${doc.status === 'ready' ? 'text-bg-success' : 'text-bg-secondary'}">${escapeHtml(doc.status || '')}</span>
         ${deleteBtn}
       </div>
     `;
@@ -605,48 +534,22 @@ async function refreshDocs(preselectedIds = null) {
 }
 
 function renderKbSelect() {
-  const select = document.getElementById('chatKbSelect');
-  if (select) {
-    const current = select.value;
-    select.innerHTML = '<option value=\"\">No KB (all indexed docs)</option>';
-    for (const kb of kbCache) {
-      const opt = document.createElement('option');
-      opt.value = kb.id;
-      opt.textContent = `${kb.name} (${kb.document_count})`;
-      select.appendChild(opt);
-    }
-    select.value = current;
-  }
-
   const quickSelect = document.getElementById('quickKbSelect');
-  if (quickSelect) {
-    const quickCurrent = quickSelect.value;
-    quickSelect.innerHTML = '<option value=\"\">Choose Document</option>';
-    for (const kb of kbCache) {
-      const opt = document.createElement('option');
-      opt.value = kb.id;
-      opt.textContent = kb.name;
-      quickSelect.appendChild(opt);
-    }
-    const addKbOpt = document.createElement('option');
-    addKbOpt.value = '__add_kb__';
-    addKbOpt.textContent = 'Add Knowledge Base';
-    quickSelect.appendChild(addKbOpt);
-    quickSelect.value = (quickCurrent && quickCurrent !== '__add_kb__') ? quickCurrent : '';
-    syncQuickKbHint();
-  }
-}
-
-function populateNewChatKbSelect(selectedKbId = '') {
-  const select = document.getElementById('newChatKbSelect');
-  select.innerHTML = '<option value=\"\">No KB (all indexed docs)</option>';
+  if (!quickSelect) return;
+  const quickCurrent = quickSelect.value;
+  quickSelect.innerHTML = '<option value="">Choose Document</option>';
   for (const kb of kbCache) {
     const opt = document.createElement('option');
     opt.value = kb.id;
-    opt.textContent = `${kb.name} (${kb.document_count})`;
-    select.appendChild(opt);
+    opt.textContent = kb.name;
+    quickSelect.appendChild(opt);
   }
-  select.value = selectedKbId || '';
+  const addKbOpt = document.createElement('option');
+  addKbOpt.value = '__add_kb__';
+  addKbOpt.textContent = 'Add Knowledge Base';
+  quickSelect.appendChild(addKbOpt);
+  quickSelect.value = (quickCurrent && quickCurrent !== '__add_kb__') ? quickCurrent : '';
+  syncQuickKbHint();
 }
 
 async function setKbEditorMode(mode, kb = null) {
@@ -679,12 +582,13 @@ async function setKbEditorMode(mode, kb = null) {
 }
 
 async function refreshKnowledgeBases() {
+  const list = document.getElementById('kbList');
+  if (list && !kbCache.length) list.innerHTML = waveLoaderHtml('Loading...');
   const res = await fetch('/api/knowledge-bases');
   kbCache = await res.json();
 
   renderKbSelect();
 
-  const list = document.getElementById('kbList');
   list.innerHTML = '';
 
   if (!kbCache.length) {
@@ -697,17 +601,26 @@ async function refreshKnowledgeBases() {
     const div = document.createElement('div');
     div.className = `kb-card ${editingKbId === kb.id ? 'active' : ''}`;
     div.dataset.kbId = kb.id;
+    const safeKbId = escapeHtml(String(kb.id));
+    const safeDocs = (kb.document_names || []).map((name) => escapeHtml(name)).join(', ') || 'No docs';
+    const embedShort = (kb.embedding_model || '').split('/').pop();
+    const modelParts = [
+      kb.llm_model ? `LLM: ${kb.llm_model}` : '',
+      embedShort ? `Embed: ${embedShort}` : '',
+    ].filter(Boolean).map((m) => escapeHtml(m));
+    const modelLine = modelParts.length ? `<div class="db-inspector-meta mt-1">${modelParts.join(' · ')}</div>` : '';
     div.innerHTML = `
       <div class="d-flex justify-content-between align-items-start gap-2">
         <div>
-          <div class="fw-semibold">${kb.name}</div>
-          <div class="small text-muted">${kb.document_names.join(', ') || 'No docs'}</div>
+          <div class="fw-semibold">${escapeHtml(kb.name || '')}</div>
+          <div class="small text-muted">${safeDocs}</div>
+          ${modelLine}
         </div>
-        <span class="badge text-bg-primary">${kb.document_count}</span>
+        <span class="badge text-bg-primary">${escapeHtml(String(kb.document_count ?? 0))}</span>
       </div>
       <div class="d-flex gap-2 mt-2">
-        <button class="btn btn-sm btn-outline-primary" data-action="use" data-kb-id="${kb.id}">Use in Chat</button>
-        <button class="btn btn-sm btn-outline-danger" data-action="delete" data-kb-id="${kb.id}">Delete</button>
+        <button class="btn btn-sm btn-outline-primary" data-action="use" data-kb-id="${safeKbId}">Use in Chat</button>
+        <button class="btn btn-sm btn-outline-danger" data-action="delete" data-kb-id="${safeKbId}">Delete</button>
       </div>
     `;
     list.appendChild(div);
@@ -732,8 +645,6 @@ async function refreshKnowledgeBases() {
         quickSelect.value = btn.dataset.kbId || '';
         syncQuickKbHint();
       }
-      const mainSelect = document.getElementById('chatKbSelect');
-      if (mainSelect) mainSelect.value = btn.dataset.kbId || '';
       setView('chats');
     });
   }
@@ -784,11 +695,7 @@ async function refreshChats() {
   list.innerHTML = '';
 
   if (currentChatId && !chats.some((c) => c.id === currentChatId)) {
-    currentChatId = null;
-    document.getElementById('activeChatTitle').textContent = '';
-    document.getElementById('chatMessages').innerHTML = '';
-    syncChatHeaderActions();
-    syncChatWorkspace();
+    clearActiveChat();
   }
 
   if (!chats.length) {
@@ -800,12 +707,12 @@ async function refreshChats() {
     const li = document.createElement('li');
     li.className = `list-group-item chat-item ${chat.status === 'inactive' ? 'inactive' : ''}`;
     li.dataset.chatId = chat.id;
-    const titleInitial = ((chat.title || 'C').trim()[0] || 'C').toUpperCase();
+    const titleInitial = escapeHtml(((chat.title || 'C').trim()[0] || 'C').toUpperCase());
     li.innerHTML = `
       <div class="d-flex justify-content-between align-items-start gap-2 chat-item-wrap">
         <div class="chat-item-avatar" aria-hidden="true">${titleInitial}</div>
         <div class="flex-grow-1 chat-item-main">
-          <div class="fw-semibold text-truncate">${chat.title}</div>
+          <div class="fw-semibold text-truncate">${escapeHtml(chat.title || '')}</div>
         </div>
       </div>
     `;
@@ -833,10 +740,11 @@ async function loadChat(chatId) {
     ? `KB: ${chat.knowledge_base_name}`
     : (chat.document_names.join(', ') || 'All indexed docs');
   document.getElementById('activeChatTitle').textContent = `${chat.title} (${sourceLabel})`;
-  renderMessages(chat.messages || []);
+  if (currentView !== 'chats') setView('chats');
   highlightActiveChat();
   syncChatHeaderActions();
   syncChatWorkspace();
+  renderMessages(chat.messages || []);
   syncSendButtons();
 }
 
@@ -869,6 +777,10 @@ function closeChatSettingsModal() {
 
 function closeAdditionalInfoModal() {
   setAdditionalInfoModalOpen(false);
+}
+
+function clearActiveChatAndReset() {
+  clearActiveChat();
 }
 
 async function saveChatSettings() {
@@ -922,11 +834,7 @@ async function saveChatSettings() {
   if (currentChatId && (status === 'active' || showInactiveChats)) {
     await loadChat(currentChatId);
   } else if (currentChatId && status === 'inactive' && !showInactiveChats) {
-    currentChatId = null;
-    document.getElementById('activeChatTitle').textContent = '';
-    document.getElementById('chatMessages').innerHTML = '';
-    syncChatHeaderActions();
-    syncChatWorkspace();
+    clearActiveChat();
   }
 }
 
@@ -935,58 +843,6 @@ async function deleteChatFromSettingsModal() {
   const chatId = settingsChatId;
   closeChatSettingsModal();
   await deleteChat(chatId);
-}
-
-function openCreateChatModal() {
-  document.getElementById('newChatModalTitle').textContent = 'Create New Chat';
-  document.getElementById('newChatModalSubtitle').textContent = 'All fields are optional.';
-  document.getElementById('confirmNewChatBtn').textContent = 'Create Chat';
-  document.getElementById('newChatKbGroup').classList.remove('d-none');
-  const mainSelect = document.getElementById('chatKbSelect');
-  const quickSelect = document.getElementById('quickKbSelect');
-  const preselectedKb = (mainSelect && mainSelect.value) || (quickSelect && quickSelect.value) || '';
-  populateNewChatKbSelect(preselectedKb);
-  document.getElementById('newChatUserName').value = currentUserName || 'User';
-  document.getElementById('newChatAssistantName').value = currentAssistantName || 'Assistant';
-  setNewChatModalOpen(true);
-  document.getElementById('newChatUserName').focus();
-}
-
-function closeNewChatModal() {
-  setNewChatModalOpen(false);
-}
-
-async function createNewChatFromModal() {
-  const kbId = document.getElementById('newChatKbSelect').value || null;
-  const title = kbId ? 'New KB Chat' : 'New chat';
-  const userName = document.getElementById('newChatUserName').value.trim() || 'User';
-  const assistantName = document.getElementById('newChatAssistantName').value.trim() || 'Assistant';
-
-  const res = await fetch('/api/chats', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      title,
-      knowledge_base_id: kbId,
-      document_ids: [],
-      user_name: userName,
-      assistant_name: assistantName,
-    }),
-  });
-
-  if (!res.ok) {
-    alert('Could not create chat.');
-    return;
-  }
-
-  const chat = await res.json();
-  closeNewChatModal();
-  try {
-    await refreshChats();
-    await loadChat(chat.id);
-  } catch (_) {
-    // Modal is intentionally closed even if follow-up refresh/load fails.
-  }
 }
 
 async function startQuickChatFromLanding() {
@@ -1026,16 +882,14 @@ async function startQuickChatFromLanding() {
   await askQuestion();
 }
 
-async function confirmChatModal() {
-  await createNewChatFromModal();
-}
-
 async function askQuestion() {
   if (!currentChatId) {
     alert('Create or select a chat first.');
     return;
   }
+  if (isAwaitingResponse) return;
 
+  const targetChatId = currentChatId;
   const questionInput = document.getElementById('question');
   const question = questionInput.value.trim();
   if (!question) return;
@@ -1043,6 +897,8 @@ async function askQuestion() {
   const citation_mode = currentCitationMode;
   const top_k = currentTopK;
   questionInput.value = '';
+  questionInput.style.height = 'auto';
+  isAwaitingResponse = true;
   syncSendButtons();
 
   const box = document.getElementById('chatMessages');
@@ -1087,30 +943,33 @@ async function askQuestion() {
 
   // Fall back to HTTP POST
   async function sendViaHttp() {
-    const res = await fetch(`/api/chats/${currentChatId}/ask`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, citation_mode, top_k }),
-    });
+    try {
+      const res = await fetch(`/api/chats/${targetChatId}/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question, citation_mode, top_k }),
+      });
 
-    if (!res.ok) {
-      const typingRow = document.getElementById('typingRow');
-      if (typingRow) typingRow.remove();
-      let detail = 'Failed to query chat.';
-      try {
-        const err = await res.json();
-        if (err.detail) detail = err.detail;
-      } catch (_) { }
-      alert(detail);
+      if (!res.ok) {
+        const typingRow = document.getElementById('typingRow');
+        if (typingRow) typingRow.remove();
+        let detail = 'Failed to query chat.';
+        try {
+          const err = await res.json();
+          if (err.detail) detail = err.detail;
+        } catch (_) { }
+        alert(detail);
+        return;
+      }
+
+      const data = await res.json();
+      await renderChatWithTyping(data.messages || []);
+      renderCitations(data.citations || []);
+      await refreshChats();
+    } finally {
+      isAwaitingResponse = false;
       syncSendButtons();
-      return;
     }
-
-    const data = await res.json();
-    await renderChatWithTyping(data.messages || []);
-    renderCitations(data.citations || []);
-    await refreshChats();
-    syncSendButtons();
   }
 
   sendViaHttp();
@@ -1127,7 +986,7 @@ async function uploadPdfs() {
   const form = new FormData();
   for (const file of filesInput.files) form.append('files', file);
 
-  out.innerHTML = `<div class="status-line info small">Uploading and queueing documents for indexing...</div>`;
+  out.innerHTML = waveLoaderHtml('Uploading and indexing PDFs...');
   const res = await fetch('/api/ingest', { method: 'POST', body: form });
   let data = null;
   try {
@@ -1200,26 +1059,6 @@ async function saveKbEditor() {
   await setKbEditorMode('edit', kb);
 }
 
-async function setChatStatus(chatId, status) {
-  const res = await fetch(`/api/chats/${chatId}/status`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status }),
-  });
-  if (!res.ok) {
-    alert('Failed to update chat status.');
-    return;
-  }
-  if (currentChatId === chatId && status === 'inactive' && !showInactiveChats) {
-    currentChatId = null;
-    document.getElementById('activeChatTitle').textContent = '';
-    document.getElementById('chatMessages').innerHTML = '';
-    syncChatHeaderActions();
-    syncChatWorkspace();
-  }
-  await refreshChats();
-}
-
 async function deleteChat(chatId) {
   const ok = window.confirm('Delete this chat permanently?');
   if (!ok) return;
@@ -1229,29 +1068,32 @@ async function deleteChat(chatId) {
     return;
   }
   if (currentChatId === chatId) {
-    currentChatId = null;
-    document.getElementById('activeChatTitle').textContent = '';
-    document.getElementById('chatMessages').innerHTML = '';
-    syncChatHeaderActions();
-    syncChatWorkspace();
+    clearActiveChat();
   }
   await refreshChats();
 }
 
 document.getElementById('menuChatsBtn').addEventListener('click', () => setView('chats'));
 document.getElementById('menuKbBtn').addEventListener('click', () => setView('kb'));
-document.getElementById('themeToggleBtn').addEventListener('click', toggleTheme);
 
 document.getElementById('newChatBtn').addEventListener('click', openCenteredNewChatInput);
-document.getElementById('closeNewChatModalBtn').addEventListener('click', closeNewChatModal);
-document.getElementById('cancelNewChatBtn').addEventListener('click', closeNewChatModal);
-document.getElementById('confirmNewChatBtn').addEventListener('click', confirmChatModal);
 document.getElementById('closeChatSettingsModalBtn').addEventListener('click', closeChatSettingsModal);
 document.getElementById('cancelChatSettingsBtn').addEventListener('click', closeChatSettingsModal);
 document.getElementById('saveChatSettingsBtn').addEventListener('click', saveChatSettings);
 document.getElementById('deleteChatFromSettingsBtn').addEventListener('click', deleteChatFromSettingsModal);
 document.getElementById('openChatSettingsBtn').addEventListener('click', () => openChatSettingsModal(currentChatId));
-document.getElementById('openAdditionalInfoBtn').addEventListener('click', () => setAdditionalInfoModalOpen(true));
+document.getElementById('openAdditionalInfoBtn').addEventListener('click', toggleSourcesPanel);
+document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
+  const shell = document.getElementById('appShell');
+  if (shell) shell.classList.toggle('sidebar-collapsed');
+});
+const expandSidebarBtn = document.getElementById('expandSidebarBtn');
+if (expandSidebarBtn) {
+  expandSidebarBtn.addEventListener('click', () => {
+    const shell = document.getElementById('appShell');
+    if (shell) shell.classList.remove('sidebar-collapsed');
+  });
+}
 document.getElementById('quickSendBtn').addEventListener('click', startQuickChatFromLanding);
 document.getElementById('quickKbSelect').addEventListener('change', (event) => {
   if (event.target.value === '__add_kb__') {
@@ -1262,8 +1104,6 @@ document.getElementById('quickKbSelect').addEventListener('change', (event) => {
     if (kbName) kbName.focus();
     return;
   }
-  const primaryKb = document.getElementById('chatKbSelect');
-  if (primaryKb) primaryKb.value = event.target.value || '';
   syncQuickKbHint();
 });
 document.getElementById('closeAdditionalInfoModalBtn').addEventListener('click', closeAdditionalInfoModal);
@@ -1289,7 +1129,12 @@ document.getElementById('showInactiveChats').addEventListener('change', (event) 
   showInactiveChats = Boolean(event.target.checked);
   refreshChats();
 });
-document.getElementById('question').addEventListener('input', syncSendButtons);
+document.getElementById('question').addEventListener('input', (event) => {
+  const el = event.target;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  syncSendButtons();
+});
 document.getElementById('question').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
@@ -1307,11 +1152,6 @@ document.getElementById('quickQuestionInput').addEventListener('keydown', (event
     }
   }
 });
-document.getElementById('newChatModal').addEventListener('click', (event) => {
-  if (event.target.id === 'newChatModal') {
-    closeNewChatModal();
-  }
-});
 document.getElementById('chatSettingsModal').addEventListener('click', (event) => {
   if (event.target.id === 'chatSettingsModal') {
     closeChatSettingsModal();
@@ -1322,19 +1162,28 @@ document.getElementById('additionalInfoModal').addEventListener('click', (event)
     closeAdditionalInfoModal();
   }
 });
+initSettingsHandlers({
+  setView,
+  getKbCache: () => kbCache,
+  onCleared: async () => {
+    clearActiveChatAndReset();
+    editingKbId = null;
+    await setKbEditorMode('create');
+    await refreshDocs([]);
+    await refreshKnowledgeBases();
+    await refreshChats();
+  },
+});
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    closeNewChatModal();
     closeChatSettingsModal();
     closeAdditionalInfoModal();
   }
 });
 
 (async function init() {
-  setNewChatModalOpen(false);
   setChatSettingsModalOpen(false);
   setAdditionalInfoModalOpen(false);
-  applyTheme(localStorage.getItem('rag_theme') || 'light');
   setView(currentView);
   syncChatHeaderActions();
   syncChatWorkspace();

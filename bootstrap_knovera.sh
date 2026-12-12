@@ -77,14 +77,17 @@ if [[ "${BOOTSTRAP_OLLAMA:-0}" == "1" ]]; then
       nohup ollama serve >/tmp/knovera-ollama.log 2>&1 &
       sleep 2
     fi
-    echo "Pulling Ollama model: ${OLLAMA_MODEL:-qwen2.5:3b-instruct}"
-    ollama pull "${OLLAMA_MODEL:-qwen2.5:3b-instruct}"
+    echo "Pulling Ollama model: ${OLLAMA_MODEL:-qwen3.5:9b}"
+    ollama pull "${OLLAMA_MODEL:-qwen3.5:9b}"
   else
     echo "Warning: BOOTSTRAP_OLLAMA=1 but 'ollama' command was not found. Skipping."
   fi
 else
   echo "Skipping Ollama setup (set BOOTSTRAP_OLLAMA=1 to enable)"
 fi
+
+echo "Ensuring embedding model is cached (${EMBEDDING_MODEL:-sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2})"
+python3 -c "from app.core.config import settings; from sentence_transformers import SentenceTransformer; SentenceTransformer(settings.embedding_model)"
 
 echo "[6/6] Starting app at http://127.0.0.1:8000"
 exec python3 -m uvicorn app.main:app --reload

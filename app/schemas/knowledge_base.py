@@ -23,6 +23,8 @@ class KnowledgeBaseEditRequest(BaseModel):
 class KnowledgeBaseSummary(BaseModel):
     id: str
     name: str
+    embedding_model: str = ""
+    llm_model: str = ""
     created_at: str
     updated_at: str
     document_ids: List[str]
