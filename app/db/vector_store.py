@@ -34,7 +34,11 @@ class VectorStore:
         self.collection.upsert(ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas)
 
     def query(self, embedding: List[float], top_k: int, where: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return self.collection.query(query_embeddings=[embedding], n_results=top_k, where=where)
+        total = self.count()
+        if total == 0:
+            return {"documents": [[]], "metadatas": [[]], "distances": [[]]}
+        n_results = max(1, min(top_k, total))
+        return self.collection.query(query_embeddings=[embedding], n_results=n_results, where=where)
 
     def delete_document_chunks(self, doc_id: str) -> None:
         self.collection.delete(where={"doc_id": doc_id})

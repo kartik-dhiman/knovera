@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.db.sqlite import SQLiteStore
-from app.generation.prompt_builder import build_prompt, is_broad_question
+from app.generation.prompt_builder import build_messages, is_broad_question
 from app.retrieval.context_builder import build_context
 from app.retrieval.retriever import RetrievedChunk, Retriever
 from app.schemas.query import Citation
@@ -26,11 +26,11 @@ def prepare_rag_prompt(
     top_k: int,
     citation_mode: bool,
     doc_ids: Optional[List[str]] = None,
-) -> Tuple[List[RetrievedChunk], str, str, int]:
-    """Retrieve chunks, build context, and construct the prompt with broad-question boosting."""
+) -> Tuple[List[RetrievedChunk], str, List[Dict[str, str]], int]:
+    """Retrieve chunks, build context, and construct chat messages with broad-question boosting."""
     broad = is_broad_question(question)
-    effective_top_k = max(top_k * 2, 6) if broad else top_k
-    effective_budget = 6000 if broad else None
+    effective_top_k = max(top_k * 2, 8) if broad else max(top_k, 5)
+    effective_budget = 6000 if broad else 4000
     max_tokens = 1024 if broad else 512
 
     chunks = retriever.retrieve(
@@ -39,8 +39,8 @@ def prepare_rag_prompt(
         doc_ids=doc_ids,
     )
     context = build_context(chunks, max_chars=effective_budget)
-    prompt = build_prompt(question, context, citation_mode)
-    return chunks, context, prompt, max_tokens
+    messages = build_messages(question, context, citation_mode)
+    return chunks, context, messages, max_tokens
 
 
 def build_citations(chunks: List[RetrievedChunk], citation_mode: bool) -> List[Citation]:
@@ -54,6 +54,7 @@ def build_citations(chunks: List[RetrievedChunk], citation_mode: bool) -> List[C
             page=c.page,
             chunk_index=c.chunk_index,
             score=round(c.score, 3),
+            excerpt=c.text.strip()[:320],
         )
         for c in chunks
     ]

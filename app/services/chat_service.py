@@ -8,6 +8,7 @@ from app.core.config import settings
 from app.core.exceptions import BadRequestError, InternalError, NotFoundError
 from app.db.sqlite import SQLiteStore
 from app.generation.llm_client import LLMClient, extractive_fallback
+from app.generation.prompt_builder import sanitize_llm_answer
 from app.retrieval.rag_pipeline import build_citations, prepare_rag_prompt, resolve_chat_doc_ids
 from app.retrieval.retriever import RetrievedChunk, Retriever
 from app.schemas.chat import (
@@ -135,10 +136,16 @@ class ChatService:
         chunks: List[RetrievedChunk],
         citation_mode: bool,
     ) -> Tuple[str, List[Citation], List[ChatMessage]]:
-        """Apply fallback if needed, persist assistant answer, and assemble citations/history."""
-        final_answer = answer or extractive_fallback(question, context)
-        self.sqlite.add_chat_message(chat_id, role="assistant", content=final_answer)
+        """Sanitize answer, apply fallback if needed, persist assistant answer + citations, and return history."""
+        sanitized = sanitize_llm_answer(answer)
+        final_answer = sanitized or extractive_fallback(question, context)
         citations = build_citations(chunks, citation_mode)
+        self.sqlite.add_chat_message(
+            chat_id,
+            role="assistant",
+            content=final_answer,
+            citations=[c.model_dump() for c in citations],
+        )
         messages = [ChatMessage(**m) for m in self.sqlite.list_chat_messages(chat_id)]
         return final_answer, citations, messages
 

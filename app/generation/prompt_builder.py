@@ -6,7 +6,7 @@ from app.core.utils import normalize_text, script_preservation_note
 
 # Keywords that signal a broad / overview question (case-insensitive)
 _BROAD_PATTERNS = re.compile(
-    r'\b(summar|overview|explain\s+all|describe\s+all|list\s+all'
+    r'\b(summar|overview|list|explain\s+all|describe\s+all'
     r'|tell\s+me\s+(everything|about)|give\s+me|share|show\s+me'
     r'|what\s+(is|are)\s+(the|all|every)|key\s+(points?|ideas?|themes?)'
     r'|main\s+(points?|ideas?|themes?)|full|complete|entire|whole)\b',
@@ -19,86 +19,70 @@ def is_broad_question(question: str) -> bool:
     return bool(_BROAD_PATTERNS.search(question))
 
 
-def build_prompt(question: str, context: str, citation_mode: bool) -> str:
-    """Build a strictly extractive RAG prompt with multilingual support.
-
-    The LLM is forbidden from using its pre-trained knowledge.
-    Every claim in the answer must come verbatim or paraphrased directly
-    from the provided context passages. All non-Latin scripts are preserved
-    exactly as they appear in the source documents.
-    """
+def build_messages(question: str, context: str, citation_mode: bool) -> list[dict[str, str]]:
+    """Build structured [system, user] chat messages for Ollama /api/chat."""
     question = normalize_text(question)
     context = normalize_text(context)
-
     broad = is_broad_question(question)
 
-    # ── Core identity & strict grounding rules ──────────────────────────────
     system_msg = """\
 You are a document reader. Your job is to understand what the user is asking for \
-and fulfil their request using ONLY the information in the Context below.
+and fulfil their request using ONLY the information in the Context provided by the user.
 
 STRICT RULES:
-1. Use ONLY information from the Context. Do not use any pre-trained knowledge, \
-general facts, or assumptions from outside the Context.
-2. Understand the user's INTENT, not just their literal words. For example, \
-"share verse" means "show me a verse", "explain the summary" means "present the \
-summary that appears in the documents", "give me summary" means "summarise all \
-the content in the Context", etc.
-3. If the Context truly contains nothing relevant to the user's request, respond \
-with exactly: "I could not find an answer in the provided documents."
-4. Do not fabricate or add information that does not exist in the Context.
-5. Answer in the same language as the Question.
-6. The Context may contain text in any language or script (Hindi, Arabic, Chinese, \
+1. Base every claim ONLY on facts, entities, and terms explicitly stated in the Context. \
+Never invent, extrapolate, or add facts from outside the Context.
+2. NEVER combine, prefix, or attach a term from the Question onto an unrelated item in \
+the Context, and do NOT treat distinct terms with similar names as equivalent.
+3. Only group items under a category when they genuinely belong to that category in the \
+Context. If the specific subject, entity, or topic asked about is not present in the \
+Context, respond ONLY with: "I could not find an answer in the provided documents."
+4. Answer in the same language as the Question.
+5. The Context may contain text in any language or script (Hindi, Arabic, Chinese, \
 Korean, Japanese, Thai, Russian, Tamil, etc.). Treat all scripts equally.\
 """
 
-    # ── Depth guidance: concise vs. thorough ─────────────────────────────────
     if broad:
         depth_note = """
 RESPONSE DEPTH:
-The user is asking for a broad overview or summary. Cover ALL the key points \
+The user is asking for a broad overview, list, or summary. Cover ALL relevant points \
 from every part of the Context. Use bullet points or numbered items. \
-Include specific details, names, numbers, and verses/text references that appear \
-in the Context. Do not be brief — be thorough and comprehensive.\
+Include specific names, numbers, and details that appear in the Context.\
 """
     else:
         depth_note = """
 RESPONSE DEPTH:
-Be concise — answer the specific question directly without unnecessary padding.\
+Be concise and direct — answer the question without repeating the question or adding filler.\
 """
 
-    # ── Citation format ──────────────────────────────────────────────────────
-    if citation_mode:
-        cite_rule = """
-CITATION FORMAT (required):
-After your answer, add an evidence block using EXACTLY this format:
+    cite_rule = (
+        "\nDo not include raw [Source: ...] or [[KB_EXACT]] tags in your reply — "
+        "source citations are attached automatically by the system."
+    )
 
-[[KB_EXACT]]
-[Source: <document_name> | page <number>]
-<copy the exact sentence(s) from the Context that support your answer>
-[[/KB_EXACT]]
-
-Rules for the evidence block:
-- Include 1 to 3 short verbatim excerpts that directly back up your answer.
-- Copy the text character-for-character from the Context — preserve the original \
-script exactly (Devanagari, Arabic, CJK, Cyrillic, etc.). Never romanise or transliterate.
-- Do not invent source names, page numbers, or any text not in the Context.
-- IMPORTANT: [[KB_EXACT]] and [[/KB_EXACT]] must ALWAYS appear as a matched pair. \
-Never write one without the other.
-- If you have no relevant excerpt to cite, omit the [[KB_EXACT]] block entirely — \
-do not write an empty block."""
-    else:
-        cite_rule = "\nDo not include any source citations or KB_EXACT blocks."
-
-    # ── Auto-detected script-preservation note ───────────────────────────────
     script_note = script_preservation_note(context) or script_preservation_note(question)
 
-    return (
-        f"{system_msg}"
-        f"{depth_note}"
-        f"{cite_rule}"
-        f"{script_note}\n\n"
-        f"Question: {question}\n\n"
-        f"Context:\n{context}\n\n"
-        "Answer:"
-    )
+    return [
+        {"role": "system", "content": f"{system_msg}{depth_note}{cite_rule}{script_note}"},
+        {"role": "user", "content": f"Context:\n{context}\n\nQuestion: {question}"},
+    ]
+
+
+def build_prompt(question: str, context: str, citation_mode: bool) -> str:
+    """Build a single-string RAG prompt (compatibility wrapper around build_messages)."""
+    msgs = build_messages(question, context, citation_mode)
+    return f"{msgs[0]['content']}\n\n{msgs[1]['content']}\n\nAnswer:"
+
+
+_KB_TAG_RE = re.compile(r"\[{1,2}\/?KB_(?:EXACT|EXCEPT|EXCERPT)\]{1,2}", re.IGNORECASE)
+_PROMPT_ECHO_RE = re.compile(r"\[Copy the exact sentence\(s\)[^\]]*\]", re.IGNORECASE)
+_RAW_SOURCE_LINE_RE = re.compile(r"^[ \t]*\[?(?:Source|स्रोत):\s*[^\]\n]+\]?[ \t]*$", re.IGNORECASE | re.MULTILINE)
+
+
+def sanitize_llm_answer(text: str) -> str:
+    """Strip leaked prompt/citation tags from model output while keeping the answer intact."""
+    cleaned = _KB_TAG_RE.sub("", text or "")
+    cleaned = _PROMPT_ECHO_RE.sub("", cleaned)
+    cleaned = _RAW_SOURCE_LINE_RE.sub("", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()

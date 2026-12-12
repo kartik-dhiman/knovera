@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -115,10 +116,14 @@ class SQLiteStore:
                     chat_id TEXT NOT NULL,
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    citations_json TEXT DEFAULT '[]'
                 )
                 """
             )
+            msg_columns = [r["name"] for r in conn.execute("PRAGMA table_info(chat_messages)").fetchall()]
+            if "citations_json" not in msg_columns:
+                conn.execute("ALTER TABLE chat_messages ADD COLUMN citations_json TEXT DEFAULT '[]'")
 
     def create_document(self, doc_id: str, name: str, path: str) -> None:
         now = _now_iso()
@@ -217,36 +222,12 @@ class SQLiteStore:
                     (chat_id, doc_id),
                 )
 
-    def _build_chat_summary(self, conn: sqlite3.Connection, chat_row: sqlite3.Row) -> Dict[str, Any]:
-        kb_id = chat_row["knowledge_base_id"]
-        kb_name = None
-        if kb_id:
-            kb = conn.execute("SELECT id, name FROM knowledge_bases WHERE id = ?", (kb_id,)).fetchone()
-            if kb:
-                kb_name = kb["name"]
-                docs = conn.execute(
-                    """
-                    SELECT d.id, d.name
-                    FROM knowledge_base_documents kbd
-                    JOIN documents d ON d.id = kbd.doc_id
-                    WHERE kbd.knowledge_base_id = ?
-                    ORDER BY d.name ASC
-                    """,
-                    (kb_id,),
-                ).fetchall()
-            else:
-                docs = []
-        else:
-            docs = conn.execute(
-                """
-                SELECT d.id, d.name
-                FROM chat_documents cd
-                JOIN documents d ON d.id = cd.doc_id
-                WHERE cd.chat_id = ?
-                ORDER BY d.name ASC
-                """,
-                (chat_row["id"],),
-            ).fetchall()
+    def _format_chat_summary(
+        self,
+        chat_row: sqlite3.Row,
+        docs: List[sqlite3.Row],
+        kb_name: Optional[str],
+    ) -> Dict[str, Any]:
         return {
             "id": chat_row["id"],
             "title": chat_row["title"],
@@ -254,7 +235,7 @@ class SQLiteStore:
             "updated_at": chat_row["updated_at"],
             "document_ids": [d["id"] for d in docs],
             "document_names": [d["name"] for d in docs],
-            "knowledge_base_id": kb_id,
+            "knowledge_base_id": chat_row["knowledge_base_id"],
             "knowledge_base_name": kb_name,
             "user_name": chat_row["user_name"] or "User",
             "assistant_name": chat_row["assistant_name"] or "Assistant",
@@ -277,7 +258,53 @@ class SQLiteStore:
             params = (limit, offset)
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
-            return [self._build_chat_summary(conn, row) for row in rows]
+            if not rows:
+                return []
+
+            kb_ids = list({r["knowledge_base_id"] for r in rows if r["knowledge_base_id"]})
+            kb_names: Dict[str, str] = {}
+            kb_docs: Dict[str, List[sqlite3.Row]] = {}
+            if kb_ids:
+                ph = ",".join("?" for _ in kb_ids)
+                for kb in conn.execute(f"SELECT id, name FROM knowledge_bases WHERE id IN ({ph})", tuple(kb_ids)).fetchall():
+                    kb_names[kb["id"]] = kb["name"]
+                for d in conn.execute(
+                    f"""
+                    SELECT kbd.knowledge_base_id, d.id, d.name
+                    FROM knowledge_base_documents kbd
+                    JOIN documents d ON d.id = kbd.doc_id
+                    WHERE kbd.knowledge_base_id IN ({ph})
+                    ORDER BY d.name ASC
+                    """,
+                    tuple(kb_ids),
+                ).fetchall():
+                    kb_docs.setdefault(d["knowledge_base_id"], []).append(d)
+
+            direct_chat_ids = [r["id"] for r in rows if not r["knowledge_base_id"]]
+            chat_docs: Dict[str, List[sqlite3.Row]] = {}
+            if direct_chat_ids:
+                ph = ",".join("?" for _ in direct_chat_ids)
+                for d in conn.execute(
+                    f"""
+                    SELECT cd.chat_id, d.id, d.name
+                    FROM chat_documents cd
+                    JOIN documents d ON d.id = cd.doc_id
+                    WHERE cd.chat_id IN ({ph})
+                    ORDER BY d.name ASC
+                    """,
+                    tuple(direct_chat_ids),
+                ).fetchall():
+                    chat_docs.setdefault(d["chat_id"], []).append(d)
+
+            result: List[Dict[str, Any]] = []
+            for row in rows:
+                kb_id = row["knowledge_base_id"]
+                if kb_id:
+                    docs = kb_docs.get(kb_id, []) if kb_id in kb_names else []
+                    result.append(self._format_chat_summary(row, docs, kb_names.get(kb_id)))
+                else:
+                    result.append(self._format_chat_summary(row, chat_docs.get(row["id"], []), None))
+            return result
 
     def get_chat(self, chat_id: str) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
@@ -287,7 +314,36 @@ class SQLiteStore:
             ).fetchone()
             if not row:
                 return None
-            return self._build_chat_summary(conn, row)
+            kb_id = row["knowledge_base_id"]
+            kb_name: Optional[str] = None
+            if kb_id:
+                kb = conn.execute("SELECT id, name FROM knowledge_bases WHERE id = ?", (kb_id,)).fetchone()
+                if kb:
+                    kb_name = kb["name"]
+                    docs = conn.execute(
+                        """
+                        SELECT d.id, d.name
+                        FROM knowledge_base_documents kbd
+                        JOIN documents d ON d.id = kbd.doc_id
+                        WHERE kbd.knowledge_base_id = ?
+                        ORDER BY d.name ASC
+                        """,
+                        (kb_id,),
+                    ).fetchall()
+                else:
+                    docs = []
+            else:
+                docs = conn.execute(
+                    """
+                    SELECT d.id, d.name
+                    FROM chat_documents cd
+                    JOIN documents d ON d.id = cd.doc_id
+                    WHERE cd.chat_id = ?
+                    ORDER BY d.name ASC
+                    """,
+                    (chat_id,),
+                ).fetchall()
+            return self._format_chat_summary(row, docs, kb_name)
 
     def update_chat_status(self, chat_id: str, status: str) -> bool:
         now = _now_iso()
@@ -362,12 +418,19 @@ class SQLiteStore:
             )
         return True
 
-    def add_chat_message(self, chat_id: str, role: str, content: str) -> None:
+    def add_chat_message(
+        self,
+        chat_id: str,
+        role: str,
+        content: str,
+        citations: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
         now = _now_iso()
+        citations_json = json.dumps(citations or [])
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO chat_messages(chat_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                (chat_id, role, content, now),
+                "INSERT INTO chat_messages(chat_id, role, content, created_at, citations_json) VALUES (?, ?, ?, ?, ?)",
+                (chat_id, role, content, now, citations_json),
             )
             conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now, chat_id))
 
@@ -375,14 +438,24 @@ class SQLiteStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT role, content, created_at
+                SELECT role, content, created_at, citations_json
                 FROM chat_messages
                 WHERE chat_id = ?
                 ORDER BY id ASC
                 """,
                 (chat_id,),
             ).fetchall()
-        return [dict(r) for r in rows]
+        result: List[Dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            raw_citations = item.pop("citations_json", "[]")
+            try:
+                parsed = json.loads(raw_citations) if raw_citations else []
+                item["citations"] = parsed if isinstance(parsed, list) else []
+            except (TypeError, json.JSONDecodeError):
+                item["citations"] = []
+            result.append(item)
+        return result
 
     def delete_chat(self, chat_id: str) -> bool:
         with self._connect() as conn:
@@ -440,17 +513,7 @@ class SQLiteStore:
             conn.execute("UPDATE knowledge_bases SET updated_at = ? WHERE id = ?", (now, kb_id))
         return True
 
-    def _build_kb_summary(self, conn: sqlite3.Connection, kb_row: sqlite3.Row) -> Dict[str, Any]:
-        docs = conn.execute(
-            """
-            SELECT d.id, d.name, d.status
-            FROM knowledge_base_documents kbd
-            JOIN documents d ON d.id = kbd.doc_id
-            WHERE kbd.knowledge_base_id = ?
-            ORDER BY d.name ASC
-            """,
-            (kb_row["id"],),
-        ).fetchall()
+    def _format_kb_summary(self, kb_row: sqlite3.Row, docs: List[sqlite3.Row]) -> Dict[str, Any]:
         return {
             "id": kb_row["id"],
             "name": kb_row["name"],
@@ -471,7 +534,23 @@ class SQLiteStore:
             params = (limit, offset)
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
-            return [self._build_kb_summary(conn, row) for row in rows]
+            if not rows:
+                return []
+            kb_ids = [r["id"] for r in rows]
+            ph = ",".join("?" for _ in kb_ids)
+            docs_by_kb: Dict[str, List[sqlite3.Row]] = {}
+            for d in conn.execute(
+                f"""
+                SELECT kbd.knowledge_base_id, d.id, d.name, d.status
+                FROM knowledge_base_documents kbd
+                JOIN documents d ON d.id = kbd.doc_id
+                WHERE kbd.knowledge_base_id IN ({ph})
+                ORDER BY d.name ASC
+                """,
+                tuple(kb_ids),
+            ).fetchall():
+                docs_by_kb.setdefault(d["knowledge_base_id"], []).append(d)
+            return [self._format_kb_summary(row, docs_by_kb.get(row["id"], [])) for row in rows]
 
     def get_knowledge_base(self, kb_id: str) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
@@ -481,7 +560,17 @@ class SQLiteStore:
             ).fetchone()
             if not row:
                 return None
-            return self._build_kb_summary(conn, row)
+            docs = conn.execute(
+                """
+                SELECT d.id, d.name, d.status
+                FROM knowledge_base_documents kbd
+                JOIN documents d ON d.id = kbd.doc_id
+                WHERE kbd.knowledge_base_id = ?
+                ORDER BY d.name ASC
+                """,
+                (kb_id,),
+            ).fetchall()
+            return self._format_kb_summary(row, docs)
 
     def get_knowledge_base_document_ids(self, kb_id: str) -> List[str]:
         with self._connect() as conn:

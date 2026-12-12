@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.core.exceptions import BadRequestError
 from app.db.sqlite import SQLiteStore
 from app.generation.llm_client import LLMClient
+from app.generation.prompt_builder import sanitize_llm_answer
 from app.ingestion.chunker import chunk_text
 from app.schemas.settings import GeneralSettingsUpdateRequest
 from app.services.settings_service import SettingsService
@@ -184,6 +185,16 @@ class LLMClientTests(unittest.TestCase):
         short = LLMClient._truncate_prompt(prompt, limit=4000)
         self.assertLessEqual(len(short), 4000)
         self.assertTrue(short.endswith("Question: What is X?\n\nAnswer:"))
+
+    def test_sanitize_llm_answer_strips_leaked_tags(self) -> None:
+        raw = (
+            "[KB_EXACT]\n"
+            "[Source: resume.pdf | page 1]\n"
+            "[Copy the exact sentence(s) from the Context that support your answer]\n"
+            "He worked with Python and PostgreSQL.\n"
+            "[[/KB_EXCEPT]]"
+        )
+        self.assertEqual(sanitize_llm_answer(raw), "He worked with Python and PostgreSQL.")
 
 
 if __name__ == "__main__":

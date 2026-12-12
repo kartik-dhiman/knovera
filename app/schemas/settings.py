@@ -32,9 +32,9 @@ class GeneralSettingsUpdateRequest(BaseModel):
     ollama_base_url: Optional[str] = Field(default=None, min_length=1)
     embedding_model: Optional[str] = Field(default=None, min_length=1)
     retrieval_top_k: Optional[int] = Field(default=None, ge=1, le=20)
-    max_context_chars: Optional[int] = Field(default=None, ge=500, le=20000)
-    chunk_size: Optional[int] = Field(default=None, ge=200, le=4000)
-    chunk_overlap: Optional[int] = Field(default=None, ge=0, le=1000)
+    max_context_chars: Optional[int] = Field(default=None, ge=500, le=50000)
+    chunk_size: Optional[int] = Field(default=None, ge=200, le=20000)
+    chunk_overlap: Optional[int] = Field(default=None, ge=0, le=5000)
 
 
 class ClearDatabaseResponse(BaseModel):

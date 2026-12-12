@@ -525,6 +525,48 @@ body {
   font-size: 0.85em;
 }
 
+.msg-code-block {
+  margin: 0.65rem 0;
+  padding: 12px 14px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow-x: auto;
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.msg-code-block code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+}
+
+.msg-quote {
+  margin: 0.55rem 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--accent);
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.02);
+  border-radius: 0 8px 8px 0;
+}
+
+.msg-hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 0.8rem 0;
+}
+
+.msg-inline-error {
+  color: #f87171;
+  background: rgba(248, 113, 113, 0.08);
+  border: 1px solid rgba(248, 113, 113, 0.25);
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-size: 0.88rem;
+}
+
 .msg-heading {
   font-size: 1.05rem;
   font-weight: 600;
@@ -658,29 +700,7 @@ body {
   line-height: 1.45;
 }
 
-/* ── Typing Dots & Streaming Cursor ──────────────────────────────────────── */
-.typing-dots {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  height: 20px;
-}
-
-.typing-dots span {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--muted);
-  animation: dotPulse 1.2s infinite ease-in-out;
-}
-
-.typing-dots span:nth-child(2) { animation-delay: 0.15s; }
-.typing-dots span:nth-child(3) { animation-delay: 0.3s; }
-
-@keyframes dotPulse {
-  0%, 80%, 100% { opacity: 0.3; transform: scale(0.85); }
-  40% { opacity: 1; transform: scale(1); }
-}
+/* ── Streaming Cursor ────────────────────────────────────────────────────── */
 
 .stream-cursor {
   display: inline-block;

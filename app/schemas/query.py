@@ -20,6 +20,7 @@ class Citation(BaseModel):
     page: int
     chunk_index: int
     score: float
+    excerpt: str = ""
 
 
 class QueryResponse(BaseModel):

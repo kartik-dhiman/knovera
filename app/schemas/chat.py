@@ -37,6 +37,7 @@ class ChatMessage(BaseModel):
     role: str
     content: str
     created_at: str
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class ChatSummary(BaseModel):

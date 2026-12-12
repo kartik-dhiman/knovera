@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Union
 
 import requests
 
@@ -17,15 +17,22 @@ class LLMClient:
         self.model = settings.ollama_model
         self.session = requests.Session()
 
-    def _build_payload(self, prompt: str, stream: bool, max_tokens: int) -> Dict[str, Any]:
+    def _build_payload(
+        self, prompt_or_messages: Union[str, List[Dict[str, str]]], stream: bool, max_tokens: int
+    ) -> Dict[str, Any]:
+        messages = (
+            prompt_or_messages
+            if isinstance(prompt_or_messages, list)
+            else [{"role": "user", "content": prompt_or_messages}]
+        )
         return {
             "model": self.model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "stream": stream,
             "think": False,
             "options": {
                 "num_predict": max_tokens,
-                "temperature": 0.3,
+                "temperature": 0.0,
             },
         }
 
@@ -41,15 +48,37 @@ class LLMClient:
         return prompt[:limit]
 
     @staticmethod
-    def _should_retry(exc: Exception, prompt: str, _retry: bool) -> bool:
-        if _retry or len(prompt) <= 4000:
+    def _prompt_len(prompt_or_messages: Union[str, List[Dict[str, str]]]) -> int:
+        if isinstance(prompt_or_messages, str):
+            return len(prompt_or_messages)
+        return sum(len(m.get("content", "")) for m in prompt_or_messages)
+
+    @staticmethod
+    def _truncate_payload(
+        prompt_or_messages: Union[str, List[Dict[str, str]]], limit: int = 4000
+    ) -> Union[str, List[Dict[str, str]]]:
+        if isinstance(prompt_or_messages, str):
+            return LLMClient._truncate_prompt(prompt_or_messages, limit=limit)
+        truncated: List[Dict[str, str]] = []
+        for msg in prompt_or_messages:
+            if msg.get("role") == "user" and len(msg.get("content", "")) > limit:
+                truncated.append({"role": "user", "content": msg["content"][:limit]})
+            else:
+                truncated.append(msg)
+        return truncated
+
+    @staticmethod
+    def _should_retry(exc: Exception, prompt_or_messages: Union[str, List[Dict[str, str]]], _retry: bool) -> bool:
+        if _retry or LLMClient._prompt_len(prompt_or_messages) <= 4000:
             return False
         if isinstance(exc, requests.HTTPError):
             status = exc.response.status_code if exc.response is not None else None
             return status == 500
         return True
 
-    def generate(self, prompt: str, _retry: bool = False, max_tokens: int = 512) -> str:
+    def generate(
+        self, prompt: Union[str, List[Dict[str, str]]], _retry: bool = False, max_tokens: int = 512
+    ) -> str:
         """Generate text from the LLM, retrying once with a shortened prompt on failure."""
         payload = self._build_payload(prompt, stream=False, max_tokens=max_tokens)
 
@@ -59,25 +88,29 @@ class LLMClient:
             data = resp.json()
             return data.get("message", {}).get("content", "").strip()
         except Exception as exc:  # noqa: BLE001
+            plen = self._prompt_len(prompt)
             logger.warning(
                 "LLM call failed (url=%s payload_len=%d): %s / %s",
                 self.base_url,
-                len(prompt),
+                plen,
                 type(exc).__name__,
                 exc,
             )
             if self._should_retry(exc, prompt, _retry):
-                short = self._truncate_prompt(prompt)
-                logger.warning("Retrying LLM call with shortened prompt (original %d chars)", len(prompt))
+                short = self._truncate_payload(prompt)
+                logger.warning("Retrying LLM call with shortened prompt (original %d chars)", plen)
                 return self.generate(short, _retry=True, max_tokens=max_tokens)
             return ""
 
-    def generate_stream(self, prompt: str, _retry: bool = False, max_tokens: int = 512):
+    def generate_stream(
+        self, prompt: Union[str, List[Dict[str, str]]], _retry: bool = False, max_tokens: int = 512
+    ):
         """Stream tokens from the LLM as they arrive, retrying once with a shortened prompt on failure."""
         payload = self._build_payload(prompt, stream=True, max_tokens=max_tokens)
+        plen = self._prompt_len(prompt)
 
         try:
-            logger.info("LLM streaming request payload length %d", len(prompt))
+            logger.info("LLM streaming request payload length %d", plen)
             resp = self.session.post(f"{self.base_url}/api/chat", json=payload, timeout=120, stream=True)
             resp.raise_for_status()
 
@@ -96,13 +129,13 @@ class LLMClient:
             logger.warning(
                 "LLM streaming failed (url=%s payload_len=%d): %s / %s",
                 self.base_url,
-                len(prompt),
+                plen,
                 type(exc).__name__,
                 exc,
             )
             if self._should_retry(exc, prompt, _retry):
-                short = self._truncate_prompt(prompt)
-                logger.warning("Retrying LLM stream with shortened prompt (original %d chars)", len(prompt))
+                short = self._truncate_payload(prompt)
+                logger.warning("Retrying LLM stream with shortened prompt (original %d chars)", plen)
                 yield from self.generate_stream(short, _retry=True, max_tokens=max_tokens)
 
 
