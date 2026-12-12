@@ -1,164 +1,421 @@
-# Knovera
+<div align="center">
 
-Turn any PDF into a local-first conversational knowledge base — with full multilingual support, real-time streaming, verbatim source citations, and live model management.
+<img src="app/web/static/knovera-icon.svg" alt="Knovera Logo" width="76" height="76" />
 
-## High-Level Architecture
+<h1>Knovera</h1>
 
-![Knovera — High-Level Architecture](docs/architecture-diagram.jpg)
+<p><strong>Local-First Multilingual RAG &amp; Document Knowledge Base</strong></p>
 
-For the full component breakdown, ingestion/retrieval pipeline logic, storage schema, and end-to-end streaming sequence diagram, see **[Detailed Architecture & Working](docs/ARCHITECTURE.md)**.
+<img src="https://capsule-render.vercel.app/api?type=rect&color=0:0f172a,50:6366f1,100:a855f7&height=6&section=header" alt="" width="100%" />
 
-**Other Docs:** [Architecture](docs/ARCHITECTURE.md) · [RAG & Ingestion Pipeline](docs/RAG_PIPELINE.md) · [Frontend SPA](docs/FRONTEND.md) · [API Reference](docs/API.md) · [Runbook](docs/RUNBOOK.md) · [Tests](tests/README.md)
+<br />
 
-## UI & Screenshots
+<p>
+  <img src="https://img.shields.io/badge/Python-3.14%2B-0f172a?style=for-the-badge&logo=python&logoColor=3776AB" alt="Python 3.14+" />
+  <img src="https://img.shields.io/badge/FastAPI-0.115%2B-0f172a?style=for-the-badge&logo=fastapi&logoColor=009688" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/SQLite-Embedded-0f172a?style=for-the-badge&logo=sqlite&logoColor=38BDF8" alt="SQLite" />
+  <img src="https://img.shields.io/badge/ChromaDB-Vectors-0f172a?style=for-the-badge&logo=databricks&logoColor=FF6F00" alt="ChromaDB" />
+  <img src="https://img.shields.io/badge/Ollama-Local%20LLM-0f172a?style=for-the-badge&logo=ollama&logoColor=F8FAFC" alt="Ollama" />
+  <img src="https://img.shields.io/badge/Sentence%20Transformers-Multilingual-0f172a?style=for-the-badge&logo=huggingface&logoColor=FFD21E" alt="HuggingFace Sentence Transformers" />
+</p>
+
+<p>
+  <a href="#overview">Overview</a> &middot;
+  <a href="#architecture">Architecture</a> &middot;
+  <a href="#interface">Interface</a> &middot;
+  <a href="#quick-start">Quick Start</a> &middot;
+  <a href="#configuration">Configuration</a> &middot;
+  <a href="#api-usage">API</a> &middot;
+  <a href="#testing">Testing</a> &middot;
+  <a href="#documentation">Docs</a>
+</p>
+
+</div>
+
+---
+
+## Overview
+
+**Knovera** turns digital-text PDFs into a local-first, multilingual conversational knowledge base. Document parsing, sentence-aware chunking, vector indexing, grounded LLM generation, WebSocket token streaming, and source citation persistence all run on your own machine using **FastAPI**, **SQLite**, **ChromaDB**, **Sentence-Transformers**, and **Ollama**.
+
+### Core Capabilities
+
+| Area | Implementation |
+|---|---|
+| **Document Ingestion** | Multi-PDF upload (`50 MB` default limit, 1 MB streaming writes), atomic batch validation, background indexing via `pymupdf` |
+| **Multilingual Pipeline** | `NFKC` Unicode normalization, precompiled sentence splitter across 24+ scripts, L2-normalized embeddings |
+| **Grounded Generation** | `temperature: 0.0`, domain-agnostic negative-grounding rules, `sanitize_llm_answer()`, automatic `extractive_fallback()` |
+| **Deterministic Citations** | Real retrieved chunk excerpts (`doc_name`, `page`, `excerpt`) attached by the backend and persisted in SQLite `citations_json` |
+| **Real-Time Streaming** | Unbuffered (`chunk_size=1`) Ollama streaming over WebSocket with 60fps `requestAnimationFrame` Markdown rendering |
+| **Runtime Management** | Full-page Settings workspace for `.env`-persisted config, live `ollama.com/library` & HuggingFace model managers, and paginated DB inspection |
+
+<details>
+<summary><strong>Supported Scripts &amp; Languages (24+ Scripts)</strong></summary>
+
+<br />
+
+Knovera automatically detects non-Latin scripts in both context and questions via `detect_scripts()` and adds targeted preservation instructions to the prompt:
+
+| Script Family | Languages / Scripts |
+|---|---|
+| **Indic** | Hindi, Marathi, Sanskrit, Nepali (Devanagari), Bengali, Punjabi (Gurmukhi), Gujarati, Tamil, Telugu, Kannada, Malayalam, Odia, Sinhala |
+| **East Asian** | Chinese (Simplified &amp; Traditional), Korean (Hangul), Japanese (Hiragana, Katakana) |
+| **Middle Eastern** | Arabic, Urdu, Persian |
+| **Southeast Asian** | Thai, Lao, Khmer (Cambodian), Myanmar (Burmese) |
+| **Other** | Russian, Ukrainian, Bulgarian (Cyrillic), Georgian, Armenian, Amharic / Tigrinya (Ethiopic), Tibetan |
+
+</details>
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Architecture](#architecture)
+- [Interface](#interface)
+- [Quick Start](#quick-start)
+- [Configuration](#configuration)
+- [API Usage](#api-usage)
+- [Project Structure](#project-structure)
+- [Testing](#testing)
+- [Documentation](#documentation)
+
+---
+
+## Architecture
+
+![Knovera High-Level Architecture](docs/architecture-diagram.jpg)
+
+Knovera separates HTTP/WebSocket transport (`app/api/`), domain services (`app/services/`), processing pipelines (`app/ingestion/`, `app/retrieval/`, `app/generation/`), and storage adapters (`app/db/`), wired together through a central `ServiceContainer` (`app/core/container.py`).
+
+### System Architecture (Mermaid)
+
+```mermaid
+flowchart LR
+    Client["Browser SPA (app/web)"] -->|"REST + WebSocket"| API["FastAPI Routers (app/api)"]
+
+    subgraph Services["Service Layer (ServiceContainer)"]
+        S_DOC["DocumentService + BackgroundTasks"]
+        S_KB["KnowledgeBaseService"]
+        S_CHAT["ChatService"]
+        S_SET["SettingsService / ModelCatalogService / DatabaseAdminService"]
+    end
+
+    API --> Services
+
+    S_DOC --> P_ING["Ingestion: PyMuPDF -> Chunker -> Embedder"]
+    S_CHAT --> P_RAG["RAG: rag_pipeline -> Retriever -> prompt_builder -> LLMClient"]
+    S_KB --> SQLITE[("SQLite (data/app.db)")]
+
+    P_ING --> DISK["Local Disk (data/uploads/)"]
+    P_ING --> SQLITE
+    P_ING --> CHROMA[("ChromaDB (data/chroma)")]
+
+    P_RAG --> CHROMA
+    P_RAG --> SQLITE
+    P_RAG --> OLLAMA["Local Ollama (/api/chat)"]
+
+    S_SET --> OLLAMA
+    S_SET --> HF["HuggingFace Cache & Hub"]
+    S_SET --> SQLITE
+    S_SET --> CHROMA
+```
+
+### Query & Streaming Data Flow
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as Browser (app.js + markdown.js)
+    participant WS as WS /api/chats/ws/{chat_id}
+    participant Chat as ChatService
+    participant RAG as rag_pipeline + Retriever
+    participant LLM as prompt_builder + LLMClient
+    participant DB as SQLite & ChromaDB
+
+    User->>UI: Ask question
+    UI->>WS: JSON {question, citation_mode, top_k}
+    WS-->>UI: {"type": "info", "message": "retrieving context"}
+    WS->>Chat: prepare_turn(chat_id, question, top_k, citation_mode)
+    Chat->>DB: Persist user message & resolve KB/doc scope
+    Chat->>RAG: is_broad_question() -> retrieve top-k chunks
+    RAG->>DB: Embed query -> ChromaDB cosine search
+    RAG->>LLM: build_messages() with strict grounding rules
+    WS-->>UI: {"type": "info", "message": "generating answer"}
+
+    WS->>Chat: stream_tokens(prompt, max_tokens)
+    Chat->>LLM: Ollama /api/chat (stream=true, temperature=0.0)
+    loop Token stream (chunk_size=1)
+        LLM-->>WS: {"type": "token", "content": "..."}
+        WS-->>UI: 60fps rAF Markdown preview
+    end
+
+    WS->>Chat: finalize_turn() -> sanitize_llm_answer() + build_citations()
+    Chat->>DB: Save message & citations_json
+    WS-->>UI: {"type": "complete", "answer", "citations", "messages"}
+    UI->>UI: renderAssistantMessageHtml(answer, citations)
+```
+
+### Retrieval & Query Modes
+
+| Mode / Endpoint | Streaming | History & Citations Persisted | Retrieval Floor (`top_k`) | Context Budget |
+|---|---|---|---|---|
+| `WS /api/chats/ws/{chat_id}` | Yes (token-by-token) | Yes (`chat_messages.citations_json`) | `max(top_k, 5)` / `max(top_k * 2, 8)` broad | `4000` / `6000` chars |
+| `POST /api/chats/{chat_id}/ask` | No (single JSON response) | Yes (`chat_messages.citations_json`) | `max(top_k, 5)` / `max(top_k * 2, 8)` broad | `4000` / `6000` chars |
+| `POST /api/query` | No (stateless) | No | `max(top_k, 5)` / `max(top_k * 2, 8)` broad | `4000` / `6000` chars |
+
+> For internal implementation details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/RAG_PIPELINE.md](docs/RAG_PIPELINE.md), and [docs/FRONTEND.md](docs/FRONTEND.md).
+
+---
+
+## Interface
 
 ### 1. Home Screen
-Empty-state landing view with a quick-ask composer, Knowledge Base selector, and collapsible left sidebar listing active/inactive chats, Knowledge Bases, and the bottom **Settings** entry point.
+Empty-state workspace with a quick-ask composer, Knowledge Base selector, and collapsible sidebar for chats, Knowledge Bases, and Settings.
 
 ![Home Screen](docs/screenshots/home-screen.png)
 
 ### 2. Chat Box
-Real-time WebSocket streaming workspace with 60fps Markdown rendering (code blocks, lists, quotes, inline formatting), expandable **Source excerpt from document** cards persisted across reloads, per-chat settings (`top_k`, citation toggle, user/assistant names), and an auto-resizing composer.
+Real-time WebSocket streaming view with line-by-line Markdown rendering (fenced code blocks, inline code, lists, quotes), persisted source excerpt cards, and per-chat retrieval controls.
 
 ![Chat Box](docs/screenshots/chat-box.png)
 
 ### 3. Sources Side Pane
-Toggleable right-hand drawer showing the retrieved document chunks, document names, page numbers, and relevance scores for the latest response.
+Toggleable right-hand drawer displaying retrieved document names, page numbers, and chunk relevance scores for the active response.
 
 ![Sources Side Pane](docs/screenshots/sources-side-pane.png)
 
 ### 4. General Settings
-Runtime configuration panel for `Ollama Base URL`, `Default Top K`, `Max Context Chars`, `Chunk Size`, and `Chunk Overlap` (validated with `chunk_overlap < chunk_size` and persisted to `.env`), plus live database summary badges and **Clear DB**.
+Runtime configuration for `Ollama Base URL`, `Default Top K`, `Max Context Chars`, `Chunk Size`, and `Chunk Overlap` (persisted to `.env` with overlap validation), plus live DB summary badges and **Clear DB**.
 
 ![General Settings](docs/screenshots/general-settings.png)
 
 ### 5. Models Page
-Dual-pane LLM manager showing locally installed Ollama models (with `size_gb`, `parameter_size`, `quantization`, and `family` metadata) alongside a live searchable catalog from `ollama.com/library` with one-click streaming downloads.
+Dual-pane Ollama manager showing installed local models (`size_gb`, `parameter_size`, `quantization`, `family`) alongside a live catalog from `ollama.com/library` with streaming download progress.
 
 ![Models Page](docs/screenshots/models-page.png)
 
 ### 6. Embeddings
-Embedding model manager displaying locally cached HuggingFace models, live `sentence-transformers` models from HuggingFace Hub with download triggers, and a warning when switching embedding models for existing Knowledge Bases.
+Embedding manager listing locally cached HuggingFace models, live `sentence-transformers` models from HuggingFace Hub, and KB compatibility warnings when switching embedding models.
 
 ![Embeddings](docs/screenshots/embeddings.png)
 
 ### 7. Database
-Server-side paginated inspector (`Documents`, `Knowledge Bases`, `Chats`, and `Chunks` across SQLite and ChromaDB) with record counts and full database reset.
+Server-side paginated inspector (`Documents`, `Knowledge Bases`, `Chats`, and `Chunks` across SQLite and ChromaDB) with full database reset.
 
 ![Database](docs/screenshots/database.png)
 
-## Features
-
-- **Upload one or many PDFs** — digital-text or mixed-language documents (streamed uploads up to 50 MB)
-- **Multilingual RAG pipeline** — supports 24+ scripts and languages out of the box with `NFKC` normalization and language-aware sentence splitting
-- **Vector & metadata storage** — ChromaDB for L2-normalized cosine similarity search + SQLite for documents, Knowledge Bases, and chat history
-- **Real-time streaming answers** via WebSocket with 60fps Markdown rendering (code blocks, lists, quotes, inline formatting)
-- **Deterministic source citations** — real retrieved chunk excerpts (`doc_name`, `page`, `excerpt`) attached automatically and persisted across chat reloads
-- **Strict negative-grounding** — `temperature: 0.0` + domain-agnostic grounding rules prevent inventing facts or conflating similar terms
-- **Knowledge Bases with model provenance** — bind chats to curated document sets and track which LLM and embedding model built each KB
-- **Full-page General Settings** — edit runtime settings (`.env`-persisted), browse/pull live Ollama LLMs and HuggingFace `sentence-transformers` embeddings, and inspect or clear SQLite/ChromaDB via a paginated DB inspector
-
-## Supported Languages
-
-Knovera automatically detects and preserves text in any of these scripts:
-
-| Family | Scripts |
-|---|---|
-| **Indic** | Hindi, Marathi, Sanskrit, Nepali (Devanagari), Bengali, Punjabi (Gurmukhi), Gujarati, Tamil, Telugu, Kannada, Malayalam, Odia, Sinhala |
-| **East Asian** | Chinese (Simplified & Traditional), Korean (Hangul), Japanese (Hiragana, Katakana) |
-| **Middle Eastern** | Arabic, Urdu, Persian |
-| **Southeast Asian** | Thai, Lao, Khmer (Cambodian), Myanmar (Burmese) |
-| **Other** | Russian, Ukrainian, Bulgarian (Cyrillic), Georgian, Armenian, Amharic/Tigrinya (Ethiopic), Tibetan |
+---
 
 ## Quick Start
 
-### One Command
+### Prerequisites
+- **Python 3.14+**
+- **Ollama** (optional for extractive fallback, required for LLM generation)
+- **Node.js** (optional, for running frontend contract tests)
+
+### One-Command Bootstrap
+
 ```bash
+git clone https://github.com/kartik-dhiman/knovera.git
 cd knovera
 bash ./bootstrap_knovera.sh
 ```
 
-Optional (also bootstrap Ollama + pull model):
+To also install/start Ollama and pull the default model (`qwen3.5:9b`):
+
 ```bash
-cd knovera
 BOOTSTRAP_OLLAMA=1 bash ./bootstrap_knovera.sh
 ```
 
-### Manual Steps (Python 3.14)
-1. Create environment and install dependencies:
+### Manual Setup
+
 ```bash
-cd knovera
+# 1. Create virtual environment and install dependencies
 python3.14 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-```
 
-2. Run Ollama and pull the default model:
-```bash
+# 2. Start Ollama and pull the default model
 ollama serve
 ollama pull qwen3.5:9b
-```
 
-3. Start the app:
-```bash
+# 3. Start the FastAPI server
 uvicorn app.main:app --reload
 ```
 
-4. Open the UI at `http://127.0.0.1:8000`.
+Open **`http://127.0.0.1:8000`** in your browser.
+
+---
 
 ## Configuration
 
-Set environment variables in `.env` (or edit them at runtime from **General Settings** in the UI):
+Copy `.env.example` to `.env` or configure settings at runtime via **Settings** in the UI (changes are validated and written back to `.env`).
 
-```env
-APP_NAME="Knovera"
-DATA_DIR=./data
-UPLOAD_DIR=./data/uploads
-CHROMA_DIR=./data/chroma
-SQLITE_PATH=./data/app.db
+<details>
+<summary><strong>Environment Variables Reference (<code>app/core/config.py</code>)</strong></summary>
 
-EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
-CHUNK_SIZE=900
-CHUNK_OVERLAP=150
+<br />
 
-OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=qwen3.5:9b
-RETRIEVAL_TOP_K=3
-MAX_CONTEXT_CHARS=3500
+| Variable | Default | Description |
+|---|---|---|
+| `APP_NAME` | `"Knovera"` | Application display title |
+| `APP_ENV` | `"dev"` | Runtime environment identifier |
+| `DATA_DIR` | `"./data"` | Base data directory |
+| `UPLOAD_DIR` | `"./data/uploads"` | Uploaded PDF storage directory |
+| `CHROMA_DIR` | `"./data/chroma"` | ChromaDB persistence directory |
+| `SQLITE_PATH` | `"./data/app.db"` | SQLite database file path |
+| `COLLECTION_NAME` | `"pdf_chunks"` | ChromaDB collection name |
+| `EMBEDDING_MODEL` | `"sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"` | Active HuggingFace embedding model |
+| `CHUNK_SIZE` | `900` | Maximum characters per chunk (`100..20000`) |
+| `CHUNK_OVERLAP` | `150` | Overlap characters between chunks (`0 <= overlap < chunk_size`) |
+| `OLLAMA_BASE_URL` | `"http://localhost:11434"` | Ollama server base URL (`http`/`https`) |
+| `OLLAMA_MODEL` | `"qwen3.5:9b"` | Active Ollama model name |
+| `RETRIEVAL_TOP_K` | `3` | Base `top_k` setting (`1..20`) |
+| `MAX_CONTEXT_CHARS` | `3500` | Maximum context character setting (`500..32000`) |
+| `MAX_UPLOAD_MB` | `50` | Per-file PDF upload limit in MB |
+
+</details>
+
+> **Note:** Changing `EMBEDDING_MODEL` only applies to newly ingested documents. Existing Knowledge Bases record the embedding and LLM models they were created with; use **Clear DB** in Settings before re-ingesting if you switch embedding models.
+
+---
+
+## API Usage
+
+### Endpoint Summary
+
+| Domain | Endpoints |
+|---|---|
+| **Ingest &amp; Docs** | `POST /api/ingest`, `GET /api/documents`, `DELETE /api/documents/{doc_id}` |
+| **Knowledge Bases** | `GET /api/knowledge-bases`, `POST /api/knowledge-bases`, `GET /api/knowledge-bases/{kb_id}`, `PATCH /api/knowledge-bases/{kb_id}`, `POST /api/knowledge-bases/{kb_id}/documents`, `DELETE /api/knowledge-bases/{kb_id}` |
+| **Chats &amp; Query** | `GET /api/chats`, `POST /api/chats`, `GET /api/chats/{chat_id}`, `POST /api/chats/{chat_id}/ask`, `WS /api/chats/ws/{chat_id}`, `PATCH /api/chats/{chat_id}/settings`, `PATCH /api/chats/{chat_id}/status`, `DELETE /api/chats/{chat_id}`, `POST /api/query` |
+| **Settings &amp; Admin** | `GET /api/settings`, `PATCH /api/settings`, `GET /api/settings/models`, `POST /api/settings/models/pull`, `GET /api/settings/embeddings`, `POST /api/settings/embeddings/pull`, `GET /api/settings/db-inspect`, `POST /api/settings/clear-db` |
+| **Health** | `GET /health` |
+
+<details>
+<summary><strong>Practical API Examples (<code>curl</code>)</strong></summary>
+
+<br />
+
+```bash
+# 1. Health check
+curl -s http://127.0.0.1:8000/health
+
+# 2. Upload one or more PDFs
+curl -s -X POST http://127.0.0.1:8000/api/ingest \
+  -F "files=@/path/to/document.pdf"
+
+# 3. Create a Knowledge Base
+curl -s -X POST http://127.0.0.1:8000/api/knowledge-bases \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Engineering Docs", "document_ids": ["<doc_uuid>"]}'
+
+# 4. Run a stateless RAG query
+curl -s -X POST http://127.0.0.1:8000/api/query \
+  -H "Content-Type: application/json" \
+  -d '{"question": "Summarize the key points", "citation_mode": true, "top_k": 5}'
+
+# 5. Update runtime settings
+curl -s -X PATCH http://127.0.0.1:8000/api/settings \
+  -H "Content-Type: application/json" \
+  -d '{"ollama_model": "qwen3.5:9b", "chunk_size": 900, "chunk_overlap": 150}'
 ```
 
-> **Note on models:**
-> - `paraphrase-multilingual-MiniLM-L12-v2` supports 50+ languages. You can browse and download other `sentence-transformers` models directly from **Settings → Embedding Models**.
-> - Changing the embedding model requires re-ingesting documents for new embeddings to match.
+</details>
 
-## API Overview
+See [docs/API.md](docs/API.md) for full request/response schemas, validation rules, and WebSocket event formats.
 
-- **Ingest & Documents:** `POST /api/ingest`, `GET /api/documents`, `DELETE /api/documents/{doc_id}`
-- **Knowledge Bases:** `GET/POST /api/knowledge-bases`, `GET/PATCH/DELETE /api/knowledge-bases/{kb_id}`, `POST /api/knowledge-bases/{kb_id}/documents`
-- **Chats & Query:** `GET/POST /api/chats`, `GET/DELETE /api/chats/{chat_id}`, `POST /api/chats/{chat_id}/ask`, `WS /api/chats/ws/{chat_id}`, `PATCH /api/chats/{chat_id}/settings`, `PATCH /api/chats/{chat_id}/status`, `POST /api/query`
-- **Settings & Admin:** `GET/PATCH /api/settings`, `GET /api/settings/models`, `POST /api/settings/models/pull`, `GET /api/settings/embeddings`, `POST /api/settings/embeddings/pull`, `GET /api/settings/db-inspect`, `POST /api/settings/clear-db`
-- **Health:** `GET /health`
+---
 
-See [docs/API.md](docs/API.md) for request/response schemas and WebSocket event payloads.
+## Project Structure
 
-## Documentation
+<details>
+<summary><strong>Repository Directory Tree</strong></summary>
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — High-Level Design, storage schema, and end-to-end sequence diagram
-- [docs/RAG_PIPELINE.md](docs/RAG_PIPELINE.md) — PDF ingestion, multilingual chunking, dynamic retrieval, negative-grounding, and sanitization
-- [docs/FRONTEND.md](docs/FRONTEND.md) — Browser SPA, 60fps streaming, line-by-line Markdown parser, and WebSocket recovery
-- [docs/API.md](docs/API.md) — Full REST & WebSocket API reference with schemas and validation rules
-- [docs/RUNBOOK.md](docs/RUNBOOK.md) — Setup, verification, troubleshooting, and data reset guide
-- [tests/README.md](tests/README.md) — Test suite overview and instructions
+<br />
 
-## Running Tests
+```text
+knovera/
+├── app/
+│   ├── api/                        # Thin FastAPI REST & WebSocket routers
+│   │   ├── chats.py
+│   │   ├── documents.py
+│   │   ├── ingest.py
+│   │   ├── knowledge_bases.py
+│   │   ├── query.py
+│   │   └── settings.py
+│   ├── core/                       # Settings, DI container, exceptions, logging, Unicode utils
+│   ├── db/                         # SQLiteStore & Chroma VectorStore
+│   ├── generation/                 # Ollama LLMClient, prompt_builder, sanitize_llm_answer
+│   ├── ingestion/                  # PyMuPDF parser, multilingual chunker, embedder, indexer
+│   ├── retrieval/                  # Context builder, rag_pipeline, Retriever
+│   ├── schemas/                    # Pydantic request/response models
+│   ├── services/                   # Document, KB, Chat, Settings, ModelCatalog, DatabaseAdmin services
+│   ├── web/
+│   │   ├── routes.py
+│   │   ├── static/
+│   │   │   ├── app.js
+│   │   │   ├── styles.css
+│   │   │   ├── knovera-icon.svg
+│   │   │   └── js/
+│   │   │       ├── markdown.js
+│   │   │       └── settings.js
+│   │   └── templates/
+│   │       └── index.html
+│   └── main.py
+├── docs/
+│   ├── API.md
+│   ├── ARCHITECTURE.md
+│   ├── FRONTEND.md
+│   ├── RAG_PIPELINE.md
+│   ├── RUNBOOK.md
+│   ├── architecture-diagram.jpg
+│   └── screenshots/
+├── tests/
+│   ├── README.md
+│   ├── test_api.py                 # FastAPI & WebSocket integration tests
+│   ├── test_core.py                # Chunker, SQLite, Settings & sanitization unit tests
+│   └── test_markdown.mjs           # Frontend Markdown, streaming & citation contract tests
+├── .env.example
+├── bootstrap_knovera.sh
+├── README.md
+└── requirements.txt
+```
+
+</details>
+
+---
+
+## Testing
 
 ```bash
 # Python unit & FastAPI integration tests
 .venv/bin/python3.14 -m unittest discover -s tests -v
 
+# Frontend syntax checks
+node --check app/web/static/js/markdown.js
+node --check app/web/static/js/settings.js
+node --check app/web/static/app.js
+
 # Frontend Markdown & citation rendering contract tests
 node --test tests/test_markdown.mjs
 ```
+
+---
+
+## Documentation
+
+| Document | Description |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | High-Level Design, DI container, storage schema, and sequence flow |
+| [docs/RAG_PIPELINE.md](docs/RAG_PIPELINE.md) | Ingestion, multilingual chunking, dynamic retrieval, grounding, and sanitization |
+| [docs/FRONTEND.md](docs/FRONTEND.md) | Browser SPA, 60fps streaming, line-by-line Markdown parser, and WebSocket recovery |
+| [docs/API.md](docs/API.md) | Full REST &amp; WebSocket API reference with schemas and validation bounds |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) | Local setup, troubleshooting, model switching, and database reset |
+| [tests/README.md](tests/README.md) | Test suite overview and execution guide |
+
+---
 
 ## License
 
