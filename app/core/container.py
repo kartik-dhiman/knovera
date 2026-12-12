@@ -6,6 +6,9 @@ from app.generation.llm_client import LLMClient
 from app.ingestion.embedder import Embedder
 from app.ingestion.indexer import IngestionService
 from app.retrieval.retriever import Retriever
+from app.services.chat_service import ChatService
+from app.services.document_service import DocumentService
+from app.services.knowledge_base_service import KnowledgeBaseService
 
 
 class Container:
@@ -16,6 +19,10 @@ class Container:
         self.ingestion = IngestionService(self.sqlite, self.vector, self.embedder)
         self.retriever = Retriever(self.vector, self.embedder)
         self.llm = LLMClient()
+
+        self.documents = DocumentService(self.sqlite, self.vector, self.ingestion)
+        self.knowledge_bases = KnowledgeBaseService(self.sqlite)
+        self.chats = ChatService(self.sqlite, self.retriever, self.llm)
 
 
 container = Container()

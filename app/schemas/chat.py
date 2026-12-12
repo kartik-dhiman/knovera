@@ -4,6 +4,8 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
+from app.core.config import settings
+
 
 class ChatCreateRequest(BaseModel):
     title: Optional[str] = None
@@ -16,16 +18,11 @@ class ChatCreateRequest(BaseModel):
 class ChatAskRequest(BaseModel):
     question: str = Field(min_length=1)
     citation_mode: bool = True
-    top_k: int = 5
+    top_k: int = Field(default=settings.retrieval_top_k, ge=1, le=20)
 
 
 class ChatStatusUpdateRequest(BaseModel):
     status: str = Field(pattern="^(active|inactive)$")
-
-
-class ChatIdentityUpdateRequest(BaseModel):
-    user_name: str = Field(min_length=1)
-    assistant_name: str = Field(min_length=1)
 
 
 class ChatSettingsUpdateRequest(BaseModel):
@@ -54,7 +51,7 @@ class ChatSummary(BaseModel):
     user_name: str = "User"
     assistant_name: str = "Assistant"
     citation_mode: bool = True
-    top_k: int = 5
+    top_k: int = settings.retrieval_top_k
     status: str = "active"
 
 

@@ -1,285 +1,307 @@
 <!doctype html>
-<html lang="en" data-theme="light">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Knovera</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=8" />
   </head>
   <body>
-    <canvas id="particleCanvas" class="particle-canvas" aria-hidden="true"></canvas>
-    <main class="app-container">
-      <div class="chat-layout">
-        <aside class="left-column">
-          <section id="sidebarBrandSection" class="sidebar-brand-section panel">
-            <div class="sidebar-brand-row">
-              <div class="brand-lockup fw-semibold">
-                <img src="/static/knovera-icon.svg" alt="Knovera" class="brand-logo" />
-                <span class="brand-title-wrap">
-                  <span class="brand-lens" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                      <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.8" />
-                      <path d="M16 16L20 20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-                    </svg>
-                  </span>
-                  <span class="brand-title-typed" aria-label="Knovera">Knovera</span>
-                </span>
-              </div>
-              <button id="themeToggleBtn" class="theme-toggle-btn" type="button" title="Toggle dark or light mode" aria-label="Toggle theme">
-                <span class="theme-toggle-track" aria-hidden="true">
-                  <span class="theme-toggle-knob"></span>
-                </span>
-                <span id="themeToggleLabel" class="theme-toggle-label">Light</span>
+    <main id="appShell" class="app-shell">
+      <!-- Left Sidebar -->
+      <aside id="leftSidePanel" class="side-panel" aria-label="Workspace navigation">
+        <header class="brand-header">
+          <div class="brand-lockup">
+            <img src="/static/knovera-icon.svg" alt="Knovera" class="brand-logo" />
+            <span class="brand-name">Knovera</span>
+          </div>
+          <button id="toggleSidebarBtn" class="icon-btn" type="button" title="Collapse sidebar" aria-label="Collapse sidebar">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="3" />
+              <path d="M9 3v18" />
+            </svg>
+          </button>
+        </header>
+
+        <nav class="segmented-nav" role="tablist" aria-label="Main navigation">
+          <button id="menuChatsBtn" class="seg-btn is-active" type="button" role="tab" aria-selected="true">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Chats</span>
+          </button>
+          <button id="menuKbBtn" class="seg-btn" type="button" role="tab" aria-selected="false">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Knowledge</span>
+          </button>
+        </nav>
+
+        <section class="side-section" id="leftChatsPanel">
+          <button id="newChatBtn" class="new-chat-cta" type="button" title="Start a new chat">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+            </svg>
+            <span>New chat</span>
+          </button>
+
+          <div class="side-meta-row">
+            <span class="side-heading">Recent</span>
+            <label class="filter-toggle" for="showInactiveChats">
+              <input id="showInactiveChats" type="checkbox" />
+              <span>Inactive</span>
+            </label>
+          </div>
+
+          <ul id="chatList" class="nav-list"></ul>
+        </section>
+
+        <section class="side-section d-none" id="leftKbPanel">
+          <div class="side-section-head">
+            <span class="side-heading">Knowledge Bases</span>
+            <div class="d-flex gap-1">
+              <button id="refreshKbBtn" class="icon-btn" type="button" title="Refresh knowledge bases" aria-label="Refresh knowledge bases">
+                <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" stroke-linecap="round" />
+                  <path d="M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <button id="kbCreateModeBtn" class="tonal-btn tonal-btn-sm" type="button">
+                <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+                </svg>
+                <span>New</span>
               </button>
             </div>
-          </section>
+          </div>
 
-          <section class="chat-sidebar panel">
-            <div class="sidebar-menu-section">
-              <div class="sidebar-menu-row btn-group w-100" role="group" aria-label="Main navigation">
-                <button id="menuChatsBtn" class="btn btn-primary btn-sm nav-pill flex-fill">Chats</button>
-                <button id="menuKbBtn" class="btn btn-outline-primary btn-sm nav-pill flex-fill">KB's</button>
+          <div id="kbList" class="kb-sidebar-list"></div>
+        </section>
+      </aside>
+
+      <!-- Main Chat / KB Stage -->
+      <section class="main-stage">
+        <section id="chatsView" class="stage-view">
+          <div id="chatStage" class="chat-stage is-empty">
+            <header class="stage-topbar">
+              <div class="topbar-left">
+                <button id="expandSidebarBtn" class="icon-btn sidebar-expand-btn" type="button" title="Open sidebar" aria-label="Open sidebar">
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="3" />
+                    <path d="M9 3v18" />
+                  </svg>
+                </button>
+                <h1 id="activeChatTitle" class="stage-title"></h1>
               </div>
-            </div>
-
-            <div class="sidebar-content" id="leftChatsPanel">
-            <div class="d-flex justify-content-between align-items-center mb-3 sidebar-list-head">
-              <h6 class="m-0 section-title">Conversations</h6>
-              <button id="newChatBtn" class="btn btn-outline-secondary nav-pill new-chat-btn" title="Start a new chat">
-                <span class="new-chat-plus" aria-hidden="true">+</span>
-                <span>New Chat</span>
-              </button>
-            </div>
-
-            <div class="inactive-toggle-row d-flex justify-content-end mb-3">
-              <input id="showInactiveChats" class="visually-hidden" type="checkbox" />
-              <label class="form-check-label small muted" for="showInactiveChats">Show inactive</label>
-            </div>
-
-            <ul id="chatList" class="list-group list-group-flush chat-list"></ul>
-            </div>
-
-            <div class="sidebar-content d-none" id="leftKbPanel">
-            <div class="d-flex justify-content-between align-items-center mb-2">
-              <h6 class="m-0 section-title">Knowledge Bases</h6>
-              <button id="refreshKbBtn" class="btn btn-outline-secondary btn-sm nav-pill">Refresh</button>
-            </div>
-            <button id="kbCreateModeBtn" class="btn btn-primary btn-sm nav-pill mb-3">Create KB</button>
-            <div id="kbList" class="vstack gap-2"></div>
-            </div>
-          </section>
-        </aside>
-
-        <section>
-          <section id="chatsView" class="view-active">
-            <section id="chatStage" class="chat-stage is-empty">
-            <div class="chat-stage-head">
-              <div>
-                <h5 id="activeChatTitle" class="m-0"></h5>
+              <div class="stage-actions">
+                <button id="openAdditionalInfoBtn" class="ghost-btn ghost-btn-sm d-none" type="button">
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <path d="M14 2v6h6M16 13H8M16 17H8" stroke-linecap="round" />
+                  </svg>
+                  <span>Sources</span>
+                </button>
+                <button id="openChatSettingsBtn" class="ghost-btn ghost-btn-sm d-none" type="button">
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                  </svg>
+                  <span>Settings</span>
+                </button>
+                <button id="reloadChatBtn" class="icon-btn d-none" type="button" title="Reload chat" aria-label="Reload chat">
+                  <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36" stroke-linecap="round" />
+                    <path d="M21 3v6h-6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
               </div>
-              <div class="head-actions">
-                <button id="openChatSettingsBtn" class="btn btn-outline-primary btn-sm nav-pill d-none">Chat Settings</button>
-                <button id="openAdditionalInfoBtn" class="btn btn-outline-secondary btn-sm nav-pill d-none">Additional Info</button>
-                <button id="reloadChatBtn" class="btn btn-outline-secondary btn-sm nav-pill d-none">Reload</button>
-              </div>
-            </div>
+            </header>
 
             <div id="chatEmptyState" class="chat-empty">
-              <section id="heroBrandSection" class="sidebar-brand-section panel sidebar-brand-hero d-none" aria-hidden="true">
-                <div class="sidebar-brand-row justify-content-center">
-                  <div class="brand-lockup fw-semibold">
-                    <img src="/static/knovera-icon.svg" alt="Knovera" class="brand-logo" />
-                    <span class="brand-title-wrap">
-                      <span class="brand-lens" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                          <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.8" />
-                          <path d="M16 16L20 20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-                        </svg>
-                      </span>
-                      <span class="brand-title-typed" aria-label="Knovera">Knovera</span>
-                    </span>
+              <div id="heroBrandSection" class="empty-hero">
+                <img src="/static/knovera-icon.svg" alt="Knovera" class="empty-logo" />
+                <h2 class="empty-title">What would you like to know?</h2>
+                <p class="empty-subtitle">Ask questions grounded strictly in your indexed PDFs.</p>
+              </div>
+
+              <div class="composer-box quick-composer">
+                <input
+                  id="quickQuestionInput"
+                  type="text"
+                  class="quick-input"
+                  placeholder="Ask anything from your documents..."
+                  aria-label="Ask anything from your documents"
+                />
+                <div class="composer-footer">
+                  <div id="quickKbWrap" class="quick-kb-wrap">
+                    <select id="quickKbSelect" class="quick-select" title="Choose Knowledge Base">
+                      <option value="">All Documents</option>
+                      <option value="__add_kb__">+ New Knowledge Base</option>
+                    </select>
                   </div>
+                  <button id="quickSendBtn" class="send-circle-btn" type="button" disabled aria-label="Send question">
+                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                      <path d="M12 19V5M5 12l7-7 7 7" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
                 </div>
-              </section>
-              <div class="quick-chat-bar panel">
-                <input id="quickQuestionInput" type="text" class="form-control quick-question-input" placeholder="Ask anything from your documents..." />
-                <div id="quickKbWrap" class="quick-kb-wrap">
-                  <select id="quickKbSelect" class="form-select form-select-sm quick-kb-inline" title="Choose Document">
-                    <option value="">Choose Document</option>
-                    <option value="__add_kb__">Add Knowledge Base</option>
-                  </select>
-                  <span class="quick-kb-hint" aria-hidden="true">Choose Document</span>
-                </div>
-                <button id="quickSendBtn" class="btn btn-primary btn-sm nav-pill" disabled>Send</button>
               </div>
             </div>
 
-            <div id="chatConversation" class="d-none">
+            <div id="chatConversation" class="chat-conversation d-none">
               <div id="chatMessages" class="messages"></div>
 
-              <div id="chatComposer" class="composer panel">
-                <textarea id="question" rows="2" class="form-control composer-input" placeholder="Message your documents..."></textarea>
-                <button id="askBtn" class="btn btn-primary send-btn" disabled>Send</button>
+              <div class="composer-wrap">
+                <div id="chatComposer" class="composer-box">
+                  <textarea
+                    id="question"
+                    rows="1"
+                    class="composer-input"
+                    placeholder="Ask a follow-up..."
+                    aria-label="Message your documents"
+                  ></textarea>
+                  <div class="composer-footer">
+                    <span class="composer-hint">Enter to send · Shift+Enter for new line</span>
+                    <button id="askBtn" class="send-circle-btn" type="button" disabled aria-label="Send message">
+                      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                        <path d="M12 19V5M5 12l7-7 7 7" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-            </section>
-          </section>
-
-          <section id="kbView" class="d-none">
-            <section id="kbEditorPanel" class="panel p-3 kb-editor" data-mode="create">
-            <div class="kb-editor-hero mb-3">
-              <div>
-                <span id="kbModeChip" class="badge text-bg-primary kb-mode-chip">Create mode</span>
-                <h5 id="kbEditorModeLabel" class="m-0 mt-2">Create Knowledge Base</h5>
-                <p class="small muted m-0">In edit mode, changing name updates KB name and selected docs are added to this KB.</p>
-              </div>
-              <div class="neuron-stage" aria-hidden="true">
-                <span class="neuron-link l1"></span>
-                <span class="neuron-link l2"></span>
-                <span class="neuron-link l3"></span>
-                <span class="neuron-link l4"></span>
-                <span class="neuron n1"></span>
-                <span class="neuron n2"></span>
-                <span class="neuron n3"></span>
-                <span class="neuron n4"></span>
-                <span class="neuron n5"></span>
-              </div>
-            </div>
-
-            <div class="kb-block kb-upload-block mb-3">
-              <div class="d-flex justify-content-between align-items-center gap-2 mb-2">
-                <h6 class="m-0">Upload PDFs</h6>
-                <span class="upload-hint-chip">Digital text PDFs</span>
-              </div>
-              <p class="small muted mb-3">Drop one or more PDFs and index them into your local vector store.</p>
-
-              <label for="pdfFiles" class="upload-dropzone">
-                <span class="upload-icon" aria-hidden="true">+</span>
-                <span class="upload-title">Choose files or drag and drop</span>
-                <span class="upload-subtitle">Supports multiple `.pdf` files</span>
-              </label>
-              <input id="pdfFiles" type="file" class="form-control upload-input" accept="application/pdf" multiple />
-
-              <div class="d-grid d-md-flex justify-content-md-end mt-3">
-                <button id="uploadBtn" class="btn btn-primary nav-pill upload-cta">Upload and Index</button>
-              </div>
-
-              <div id="uploadOutput" class="upload-feedback mt-3 mb-0"></div>
-            </div>
-
-            <div class="kb-block">
-              <div class="d-flex justify-content-between align-items-center mb-2">
-                <h6 class="m-0">Knowledge Base Settings</h6>
-                <button id="refreshDocsBtn" class="btn btn-outline-secondary btn-sm nav-pill">Refresh Docs</button>
-              </div>
-
-              <label class="form-label">Knowledge Base Name</label>
-              <input id="kbName" type="text" class="form-control mb-3" placeholder="e.g. Product Docs" />
-
-              <label class="form-label">Ready Documents</label>
-              <div id="docsChecklist" class="vstack gap-2 mb-3"></div>
-
-              <div class="d-flex gap-2">
-                <button id="saveKbBtn" class="btn btn-success nav-pill">Create KB</button>
-                <button id="resetKbEditorBtn" class="btn btn-outline-secondary nav-pill">Reset</button>
-              </div>
-            </div>
-            </section>
-          </section>
+          </div>
         </section>
-      </div>
+
+        <section id="kbView" class="stage-view d-none">
+          <div id="kbEditorPanel" class="kb-workspace" data-mode="create">
+            <header class="kb-header">
+              <span id="kbModeChip" class="mode-chip">Create mode</span>
+              <h1 id="kbEditorModeLabel" class="kb-title">Create Knowledge Base</h1>
+              <p class="kb-subtitle">In edit mode, changing name updates KB name and checked docs define this KB's documents.</p>
+            </header>
+
+            <div class="kb-grid">
+              <section class="m3-card">
+                <div class="card-head">
+                  <h2 class="card-title">Upload PDFs</h2>
+                  <span class="meta-chip">Digital text</span>
+                </div>
+                <p class="card-desc">Index local PDFs into your vector store.</p>
+
+                <label for="pdfFiles" class="upload-dropzone">
+                  <svg class="upload-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke-linecap="round" />
+                    <path d="M17 8l-5-5-5 5M12 3v12" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span class="upload-label">Choose PDF files</span>
+                  <span class="upload-hint">Supports multiple .pdf files</span>
+                </label>
+                <input id="pdfFiles" type="file" class="upload-input" accept="application/pdf" multiple />
+
+                <div class="mt-3 d-flex justify-content-end">
+                  <button id="uploadBtn" class="primary-btn" type="button">Upload &amp; Index</button>
+                </div>
+
+                <div id="uploadOutput" class="upload-feedback mt-3"></div>
+              </section>
+
+              <section class="m3-card">
+                <div class="card-head">
+                  <h2 class="card-title">Knowledge Base Settings</h2>
+                  <button id="refreshDocsBtn" class="ghost-btn ghost-btn-sm" type="button">Refresh Docs</button>
+                </div>
+
+                <label class="field-label" for="kbName">Knowledge Base Name</label>
+                <input id="kbName" type="text" class="m3-input mb-3" placeholder="e.g. Product Docs" />
+
+                <label class="field-label">Ready Documents</label>
+                <div id="docsChecklist" class="docs-checklist mb-3"></div>
+
+                <div class="d-flex gap-2">
+                  <button id="saveKbBtn" class="primary-btn" type="button">Create KB</button>
+                  <button id="resetKbEditorBtn" class="ghost-btn" type="button">Reset</button>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- Right Collapsible Sources Drawer -->
+      <aside id="additionalInfoModal" class="sources-panel d-none" aria-label="Retrieved sources">
+        <header class="sources-head">
+          <div>
+            <h2 id="additionalInfoModalTitle" class="sources-title">Sources</h2>
+            <p class="sources-subtitle">Retrieved chunks for last answer</p>
+          </div>
+          <button id="closeAdditionalInfoModalBtn" class="icon-btn" type="button" title="Close sources" aria-label="Close sources">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
+            </svg>
+          </button>
+        </header>
+        <ul id="citations" class="citations-list">
+          <li class="text-muted">Ask a question to inspect retrieved chunks.</li>
+        </ul>
+      </aside>
     </main>
 
-    <div id="newChatModal" class="modal-backdrop-layer d-none" role="dialog" aria-modal="true" aria-labelledby="newChatModalTitle">
-      <div class="modal-card panel">
-        <div class="d-flex justify-content-between align-items-center mb-2">
-          <h5 id="newChatModalTitle" class="m-0">Create New Chat</h5>
-          <button id="closeNewChatModalBtn" class="btn btn-sm btn-outline-secondary nav-pill">Close</button>
+    <!-- Chat Settings Dialog -->
+    <div id="chatSettingsModal" class="modal-scrim d-none" role="dialog" aria-modal="true" aria-labelledby="chatSettingsModalTitle">
+      <div class="m3-dialog">
+        <div class="dialog-head">
+          <h2 id="chatSettingsModalTitle" class="dialog-title">Chat Settings</h2>
+          <button id="closeChatSettingsModalBtn" class="icon-btn" type="button" aria-label="Close settings">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" />
+            </svg>
+          </button>
         </div>
-        <p id="newChatModalSubtitle" class="small muted mb-3">All fields are optional.</p>
-        <div id="newChatKbGroup" class="mb-2">
-          <label class="form-label small muted mb-1" for="newChatKbSelect">Knowledge Base (Optional)</label>
-          <select id="newChatKbSelect" class="form-select">
-            <option value="">No KB (all indexed docs)</option>
-          </select>
-        </div>
-        <div class="mb-2">
-          <label class="form-label small muted mb-1" for="newChatUserName">User Name (Optional)</label>
-          <input id="newChatUserName" type="text" class="form-control" placeholder="e.g. Parth" />
-        </div>
-        <div class="mb-3">
-          <label class="form-label small muted mb-1" for="newChatAssistantName">Assistant Name (Optional)</label>
-          <input id="newChatAssistantName" type="text" class="form-control" placeholder="e.g. Madhav" />
-        </div>
-        <div class="d-flex justify-content-end gap-2">
-          <button id="cancelNewChatBtn" class="btn btn-outline-secondary nav-pill">Cancel</button>
-          <button id="confirmNewChatBtn" class="btn btn-primary nav-pill">Create Chat</button>
-        </div>
-      </div>
-    </div>
+        <p class="dialog-desc">Rename chat and adjust identity or retrieval depth.</p>
 
-    <div id="chatSettingsModal" class="modal-backdrop-layer d-none" role="dialog" aria-modal="true" aria-labelledby="chatSettingsModalTitle">
-      <div class="modal-card panel">
-        <div class="d-flex justify-content-between align-items-center mb-2">
-          <h5 id="chatSettingsModalTitle" class="m-0">Chat Settings</h5>
-          <button id="closeChatSettingsModalBtn" class="btn btn-sm btn-outline-secondary nav-pill">Close</button>
-        </div>
-        <p class="small muted mb-3">Rename chat and update identity plus retrieval settings.</p>
-        <div class="mb-2">
-          <label class="form-label small muted mb-1" for="chatSettingsTitle">Chat Name</label>
-          <input id="chatSettingsTitle" type="text" class="form-control" placeholder="e.g. Gita Summary" />
-        </div>
-        <div class="mb-2">
-          <label class="form-label small muted mb-1" for="chatSettingsUserName">User Name</label>
-          <input id="chatSettingsUserName" type="text" class="form-control" placeholder="e.g. Parth" />
-        </div>
-        <div class="mb-2">
-          <label class="form-label small muted mb-1" for="chatSettingsAssistantName">Assistant Name</label>
-          <input id="chatSettingsAssistantName" type="text" class="form-control" placeholder="e.g. Madhav" />
-        </div>
-        <div class="d-flex align-items-center justify-content-between mb-3 gap-3">
-          <div class="form-check form-switch m-0">
+        <label class="field-label" for="chatSettingsTitle">Chat Name</label>
+        <input id="chatSettingsTitle" type="text" class="m3-input mb-2" placeholder="e.g. Architecture Notes" />
+
+        <label class="field-label" for="chatSettingsUserName">User Name</label>
+        <input id="chatSettingsUserName" type="text" class="m3-input mb-2" placeholder="e.g. User" />
+
+        <label class="field-label" for="chatSettingsAssistantName">Assistant Name</label>
+        <input id="chatSettingsAssistantName" type="text" class="m3-input mb-3" placeholder="e.g. Assistant" />
+
+        <div class="dialog-row mb-3">
+          <label class="switch-row" for="chatSettingsCitationMode">
             <input id="chatSettingsCitationMode" class="form-check-input" type="checkbox" />
-            <label class="form-check-label small" for="chatSettingsCitationMode">Enable citations</label>
-          </div>
+            <span>Enable citations</span>
+          </label>
           <div class="d-flex align-items-center gap-2">
-            <label class="form-label m-0 small" for="chatSettingsTopK">Top K</label>
-            <input id="chatSettingsTopK" class="form-control form-control-sm" type="number" min="1" max="20" value="5" style="width:84px" />
+            <label class="field-label m-0" for="chatSettingsTopK">Top K</label>
+            <input id="chatSettingsTopK" class="m3-input m3-input-sm" type="number" min="1" max="20" value="3" />
           </div>
         </div>
-        <div class="mb-3">
-          <label class="form-label small muted mb-1" for="chatSettingsStatus">Chat Status</label>
-          <select id="chatSettingsStatus" class="form-select">
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-          </select>
-        </div>
-        <div class="d-flex justify-content-between gap-2">
-          <button id="deleteChatFromSettingsBtn" class="btn btn-outline-danger nav-pill">Delete Chat</button>
-          <div class="d-flex justify-content-end gap-2">
-            <button id="cancelChatSettingsBtn" class="btn btn-outline-secondary nav-pill">Cancel</button>
-            <button id="saveChatSettingsBtn" class="btn btn-primary nav-pill">Save Settings</button>
+
+        <label class="field-label" for="chatSettingsStatus">Status</label>
+        <select id="chatSettingsStatus" class="m3-input mb-4">
+          <option value="active">Active</option>
+          <option value="inactive">Inactive</option>
+        </select>
+
+        <div class="dialog-actions">
+          <button id="deleteChatFromSettingsBtn" class="danger-btn" type="button">Delete Chat</button>
+          <div class="d-flex gap-2">
+            <button id="cancelChatSettingsBtn" class="ghost-btn" type="button">Cancel</button>
+            <button id="saveChatSettingsBtn" class="primary-btn" type="button">Save</button>
           </div>
         </div>
       </div>
     </div>
 
-    <div id="additionalInfoModal" class="modal-backdrop-layer d-none" role="dialog" aria-modal="true" aria-labelledby="additionalInfoModalTitle">
-      <div class="modal-card panel additional-info-modal-card">
-        <div class="d-flex justify-content-between align-items-center mb-2">
-          <h5 id="additionalInfoModalTitle" class="m-0">Additional Info</h5>
-          <button id="closeAdditionalInfoModalBtn" class="btn btn-sm btn-outline-secondary nav-pill">Close</button>
-        </div>
-        <div class="small muted mb-1">Last Response Citations</div>
-        <ul id="citations" class="mb-0 small"></ul>
-      </div>
-    </div>
-
-    <script src="/static/app.js"></script>
-    <script src="/static/particles.js"></script>
+    <script src="/static/app.js?v=10"></script>
   </body>
 </html>

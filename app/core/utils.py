@@ -99,11 +99,6 @@ def detect_scripts(text: str) -> Set[str]:
     return found
 
 
-def has_non_latin(text: str) -> bool:
-    """Return True if *text* contains any non-Latin script characters."""
-    return bool(detect_scripts(text))
-
-
 def script_preservation_note(text: str) -> str:
     """Build a prompt-ready note listing which scripts must be preserved verbatim.
 

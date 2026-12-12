@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+from app.core.utils import normalize_text, script_preservation_note
+
 # Keywords that signal a broad / overview question (case-insensitive)
 _BROAD_PATTERNS = re.compile(
     r'\b(summar|overview|explain\s+all|describe\s+all|list\s+all'
@@ -25,8 +27,6 @@ def build_prompt(question: str, context: str, citation_mode: bool) -> str:
     from the provided context passages. All non-Latin scripts are preserved
     exactly as they appear in the source documents.
     """
-    from app.core.utils import normalize_text, script_preservation_note
-
     question = normalize_text(question)
     context = normalize_text(context)
 

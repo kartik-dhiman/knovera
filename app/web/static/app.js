@@ -41,7 +41,96 @@ function openChatSocket(chatId) {
   });
 }
 
+let isAwaitingResponse = false;
+let streamTargetText = '';
+let streamDisplayedLen = 0;
+let streamRafId = 0;
+let streamPendingComplete = null;
+
+function formatStreamingContent(raw) {
+  let preview = raw.replace(/\[\[\/?KB(?:_[A-Z]*)?$/i, '');
+  const openMatches = [...preview.matchAll(/\[\[KB_(?:EXACT|EXCEPT|EXCERPT)\]\]/gi)];
+  const closeMatches = [...preview.matchAll(/\[\[\/KB_(?:EXACT|EXCEPT|EXCERPT)\]\]/gi)];
+  const lastOpen = openMatches.length ? openMatches[openMatches.length - 1].index : -1;
+  const lastClose = closeMatches.length ? closeMatches[closeMatches.length - 1].index : -1;
+  if (lastOpen > lastClose) {
+    preview += '\n[[/KB_EXACT]]';
+  }
+  return formatMessageContent(preview);
+}
+
+function resetStreamState() {
+  if (streamRafId) {
+    cancelAnimationFrame(streamRafId);
+    streamRafId = 0;
+  }
+  streamTargetText = '';
+  streamDisplayedLen = 0;
+  streamPendingComplete = null;
+}
+
+function finalizeStream(data) {
+  const box = document.getElementById('chatMessages');
+  const streamContent = box && box.querySelector('.msg-content[data-is-streaming="true"]');
+  if (streamContent) {
+    streamContent.innerHTML = formatMessageContent(streamTargetText || (data && data.answer) || '');
+    streamContent.removeAttribute('data-is-streaming');
+    const row = document.getElementById('streamingRow');
+    if (row) row.removeAttribute('id');
+  }
+
+  const typingRow = document.getElementById('typingRow');
+  if (typingRow) typingRow.remove();
+
+  resetStreamState();
+  if (data && data.citations) renderCitations(data.citations);
+  isAwaitingResponse = false;
+  syncSendButtons();
+  if (data && data.chat_id) refreshChats();
+}
+
+function scheduleStreamTick() {
+  if (streamRafId) return;
+  streamRafId = requestAnimationFrame(() => {
+    streamRafId = 0;
+    const box = document.getElementById('chatMessages');
+    const activeStream = box && box.querySelector('.msg-content[data-is-streaming="true"]');
+    if (!activeStream) {
+      resetStreamState();
+      return;
+    }
+
+    const remaining = streamTargetText.length - streamDisplayedLen;
+    if (remaining > 0) {
+      const step = streamPendingComplete
+        ? Math.max(3, Math.ceil(remaining / 4))
+        : Math.max(1, Math.ceil(remaining / 8));
+      streamDisplayedLen = Math.min(streamTargetText.length, streamDisplayedLen + step);
+
+      const slice = streamTargetText.slice(0, streamDisplayedLen);
+      activeStream.innerHTML = `${formatStreamingContent(slice)}<span class="stream-cursor" aria-hidden="true"></span>`;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    if (streamDisplayedLen < streamTargetText.length) {
+      scheduleStreamTick();
+    } else if (streamPendingComplete) {
+      finalizeStream(streamPendingComplete);
+    }
+  });
+}
+
 function handleWsMessage(data) {
+  if (data.error) {
+    const typingRow = document.getElementById('typingRow');
+    if (typingRow) typingRow.remove();
+    resetStreamState();
+    isAwaitingResponse = false;
+    syncSendButtons();
+    alert(data.error);
+    return;
+  }
+
   // ── "info" status messages (retrieving / generating) ──────────────────────
   if (data.type === "info") {
     const typingRow = document.getElementById('typingRow');
@@ -54,15 +143,16 @@ function handleWsMessage(data) {
 
   // ── Streaming token ────────────────────────────────────────────────────────
   if (data.type === "token") {
-    const box = document.getElementById('chatMessages');  // FIX: was 'messages'
+    const box = document.getElementById('chatMessages');
     if (!box) return;
 
-    let streamEl = box.querySelector('.message-text[data-is-streaming="true"]');
+    let streamContent = box.querySelector('.msg-content[data-is-streaming="true"]');
 
-    if (!streamEl) {
-      // First token: replace the typing-dots placeholder with a real bubble
+    if (!streamContent) {
       const typingRow = document.getElementById('typingRow');
       if (typingRow) typingRow.remove();
+
+      resetStreamState();
 
       const msgRow = document.createElement('div');
       msgRow.className = 'message-row assistant';
@@ -70,58 +160,38 @@ function handleWsMessage(data) {
       msgRow.innerHTML = `
         <div class="message assistant">
           <div class="msg-role">${escapeHtml(currentAssistantName)}</div>
-          <div class="msg-content"><div class="message-text" data-is-streaming="true"></div></div>
+          <div class="msg-content" data-is-streaming="true"></div>
         </div>`;
       box.appendChild(msgRow);
-      streamEl = msgRow.querySelector('.message-text[data-is-streaming="true"]');
+      streamContent = msgRow.querySelector('.msg-content[data-is-streaming="true"]');
     }
 
-    // Accumulate raw text; render as plain text while streaming for performance
-    streamEl.dataset.rawText = (streamEl.dataset.rawText || '') + data.content;
-    streamEl.textContent = streamEl.dataset.rawText;
-    box.scrollTop = box.scrollHeight;
+    streamTargetText += data.content;
+    scheduleStreamTick();
     return;
   }
 
   // ── Complete ───────────────────────────────────────────────────────────────
   if (data.type === "complete") {
-    const box = document.getElementById('chatMessages');  // FIX: was 'messages'
-
-    // Finalize the streaming bubble IN-PLACE: apply full markdown/citation render
-    const streamEl = box && box.querySelector('.message-text[data-is-streaming="true"]');
-    if (streamEl) {
-      const raw = streamEl.dataset.rawText || streamEl.textContent || '';
-      // Replace the plain-text div with the fully-formatted msg-content
-      const parent = streamEl.closest('.message');
-      if (parent) {
-        const content = parent.querySelector('.msg-content');
-        if (content) content.innerHTML = formatMessageContent(raw);
-      }
-      streamEl.removeAttribute('data-is-streaming');
-      delete streamEl.dataset.rawText;
+    if (streamDisplayedLen < streamTargetText.length) {
+      streamPendingComplete = data;
+      scheduleStreamTick();
+    } else {
+      finalizeStream(data);
     }
-
-    // Remove any leftover typing row
-    const typingRow = document.getElementById('typingRow');
-    if (typingRow) typingRow.remove();
-
-    // Render citations sidebar
-    if (data.citations) renderCitations(data.citations);
-
-    // Refresh chat list (title auto-update etc) — but do NOT re-render messages
-    if (data.chat_id) refreshChats();
     return;
   }
 
   // ── Legacy fallback (non-streaming HTTP response) ─────────────────────────
   const typingRow = document.getElementById('typingRow');
   if (typingRow) typingRow.remove();
+  isAwaitingResponse = false;
+  syncSendButtons();
   if (data.messages) renderChatWithTyping(data.messages);
   if (data.citations) renderCitations(data.citations);
   if (data.chat_id) refreshChats();
 }
 
-let activeTheme = 'light';
 let currentUserName = 'User';
 let currentAssistantName = 'Assistant';
 let showInactiveChats = false;
@@ -149,31 +219,7 @@ function syncChatWorkspace() {
   if (empty) empty.classList.toggle('d-none', hasChat);
   if (convo) convo.classList.toggle('d-none', !hasChat);
   if (stage) stage.classList.toggle('is-empty', !hasChat);
-  syncBrandPlacement();
   syncSendButtons();
-}
-
-function restartHeroTyping() {
-  const title = document.querySelector('#heroBrandSection .brand-title-typed');
-  if (!title) return;
-  title.classList.remove('typing-active');
-  void title.offsetWidth;
-  title.classList.add('typing-active');
-}
-
-function syncBrandPlacement() {
-  const sidebarBrand = document.getElementById('sidebarBrandSection');
-  const heroBrand = document.getElementById('heroBrandSection');
-  const showHero = currentView === 'chats' && !currentChatId;
-
-  if (sidebarBrand) {
-    sidebarBrand.classList.toggle('d-none', showHero);
-  }
-  if (heroBrand) {
-    heroBrand.classList.toggle('d-none', !showHero);
-    heroBrand.setAttribute('aria-hidden', showHero ? 'false' : 'true');
-    if (showHero) restartHeroTyping();
-  }
 }
 
 function syncSendButtons() {
@@ -186,8 +232,18 @@ function syncSendButtons() {
   const chatInput = document.getElementById('question');
   const askBtn = document.getElementById('askBtn');
   if (chatInput && askBtn) {
-    askBtn.disabled = !chatInput.value.trim();
+    askBtn.disabled = isAwaitingResponse || !chatInput.value.trim();
   }
+}
+
+function clearActiveChat() {
+  currentChatId = null;
+  isAwaitingResponse = false;
+  resetStreamState();
+  document.getElementById('activeChatTitle').textContent = '';
+  document.getElementById('chatMessages').innerHTML = '';
+  syncChatHeaderActions();
+  syncChatWorkspace();
 }
 
 function syncQuickKbHint() {
@@ -198,15 +254,10 @@ function syncQuickKbHint() {
 }
 
 function openCenteredNewChatInput() {
-  currentChatId = null;
-  document.getElementById('activeChatTitle').textContent = '';
-  document.getElementById('chatMessages').innerHTML = '';
-  closeNewChatModal();
+  clearActiveChat();
   closeChatSettingsModal();
   closeAdditionalInfoModal();
   setView('chats');
-  syncChatHeaderActions();
-  syncChatWorkspace();
   const input = document.getElementById('quickQuestionInput');
   if (input) {
     input.value = '';
@@ -217,49 +268,32 @@ function openCenteredNewChatInput() {
   syncSendButtons();
 }
 
-function setNewChatModalOpen(isOpen) {
-  const modal = document.getElementById('newChatModal');
+function setModalOpen(modalId, isOpen) {
+  const modal = document.getElementById(modalId);
   if (!modal) return;
-  if (isOpen) {
-    modal.classList.remove('d-none');
-    modal.style.display = 'flex';
-    modal.setAttribute('aria-hidden', 'false');
-  } else {
-    modal.classList.add('d-none');
-    modal.style.display = 'none';
-    modal.setAttribute('aria-hidden', 'true');
-  }
+  modal.classList.toggle('d-none', !isOpen);
+  modal.style.display = isOpen ? 'flex' : 'none';
+  modal.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
 }
 
 function setChatSettingsModalOpen(isOpen) {
-  const modal = document.getElementById('chatSettingsModal');
-  if (!modal) return;
-  if (isOpen) {
-    modal.classList.remove('d-none');
-    modal.style.display = 'flex';
-    modal.setAttribute('aria-hidden', 'false');
-  } else {
-    modal.classList.add('d-none');
-    modal.style.display = 'none';
-    modal.setAttribute('aria-hidden', 'true');
-  }
+  setModalOpen('chatSettingsModal', isOpen);
 }
 
 function setAdditionalInfoModalOpen(isOpen) {
-  const modal = document.getElementById('additionalInfoModal');
-  if (!modal) return;
-  if (isOpen) {
-    modal.classList.remove('d-none');
-    modal.style.display = 'flex';
-    modal.setAttribute('aria-hidden', 'false');
-  } else {
-    modal.classList.add('d-none');
-    modal.style.display = 'none';
-    modal.setAttribute('aria-hidden', 'true');
-  }
+  const panel = document.getElementById('additionalInfoModal');
+  if (!panel) return;
+  panel.classList.toggle('d-none', !isOpen);
+  panel.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
 }
 
-function normalizeTopK(value, fallback = 5) {
+function toggleSourcesPanel() {
+  const panel = document.getElementById('additionalInfoModal');
+  if (!panel) return;
+  setAdditionalInfoModalOpen(panel.classList.contains('d-none'));
+}
+
+function normalizeTopK(value, fallback = 3) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.max(1, Math.min(20, Math.floor(parsed)));
@@ -271,29 +305,12 @@ function setView(view) {
   document.getElementById('kbView').classList.toggle('d-none', view !== 'kb');
   document.getElementById('leftChatsPanel').classList.toggle('d-none', view !== 'chats');
   document.getElementById('leftKbPanel').classList.toggle('d-none', view !== 'kb');
-  document.getElementById('menuChatsBtn').classList.toggle('btn-primary', view === 'chats');
-  document.getElementById('menuChatsBtn').classList.toggle('btn-outline-primary', view !== 'chats');
-  document.getElementById('menuKbBtn').classList.toggle('btn-primary', view === 'kb');
-  document.getElementById('menuKbBtn').classList.toggle('btn-outline-primary', view !== 'kb');
-  syncBrandPlacement();
-}
-
-function applyTheme(theme) {
-  activeTheme = theme === 'dark' ? 'dark' : 'light';
-  document.documentElement.setAttribute('data-theme', activeTheme);
-  document.body.setAttribute('data-theme', activeTheme);
-  document.documentElement.style.colorScheme = activeTheme;
-  localStorage.setItem('rag_theme', activeTheme);
-  const btn = document.getElementById('themeToggleBtn');
-  btn.dataset.theme = activeTheme;
-  btn.title = activeTheme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
-  btn.setAttribute('aria-pressed', activeTheme === 'dark' ? 'true' : 'false');
-  const label = document.getElementById('themeToggleLabel');
-  if (label) label.textContent = activeTheme === 'dark' ? 'Dark' : 'Light';
-}
-
-function toggleTheme() {
-  applyTheme(activeTheme === 'dark' ? 'light' : 'dark');
+  const chatsBtn = document.getElementById('menuChatsBtn');
+  const kbBtn = document.getElementById('menuKbBtn');
+  chatsBtn.classList.toggle('is-active', view === 'chats');
+  chatsBtn.setAttribute('aria-selected', view === 'chats' ? 'true' : 'false');
+  kbBtn.classList.toggle('is-active', view === 'kb');
+  kbBtn.setAttribute('aria-selected', view === 'kb' ? 'true' : 'false');
 }
 
 function selectedDocumentIds() {
@@ -314,7 +331,7 @@ function formatMessageContent(raw) {
 
   // ── 1. Extract KB_EXACT blocks before any escaping ──────────────────────
   const exactBlocks = [];
-  let text = raw.replace(/\[\[KB_EXACT\]\]([\s\S]*?)\[\[\/KB_EXACT\]\]/gi, (_, block) => {
+  let text = raw.replace(/\[\[KB_(?:EXACT|EXCEPT|EXCERPT)\]\]([\s\S]*?)\[\[\/KB_(?:EXACT|EXCEPT|EXCERPT)\]\]/gi, (_, block) => {
     const lines = String(block || '')
       .split('\n')
       .map(l => l.trim())
@@ -333,8 +350,11 @@ function formatMessageContent(raw) {
     const html = `
       <details class="kb-exact">
         <summary>
-          <span class="kb-exact-icon">📄</span>
-          Source excerpt from document
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <path d="M14 2v6h6M16 13H8M16 17H8" stroke-linecap="round" />
+          </svg>
+          <span>Source excerpt from document</span>
         </summary>
         <div class="kb-exact-body">${bodyHtml}</div>
       </details>`;
@@ -346,8 +366,8 @@ function formatMessageContent(raw) {
   // Strip any orphaned / unmatched [[KB_EXACT]] or [[/KB_EXACT]] tags
   // (small models sometimes emit a closing tag without the opening, or vice versa)
   text = text
-    .replace(/\[\[KB_EXACT\]\]/gi, '')
-    .replace(/\[\[\/KB_EXACT\]\]/gi, '');
+    .replace(/\[\[KB_(?:EXACT|EXCEPT|EXCERPT)\]\]/gi, '')
+    .replace(/\[\[\/KB_(?:EXACT|EXCEPT|EXCERPT)\]\]/gi, '');
 
   // ── 2. Escape HTML in non-block text ────────────────────────────────────
   // Split on the tokens so we don't escape them
@@ -414,6 +434,12 @@ function formatMessageContent(raw) {
       return `<ul class="msg-list">${listItems}</ul>`;
     }
 
+    // Headings (e.g. # / ## / ###)
+    if (/^#{1,3}\s+/.test(trimmed) && !trimmed.includes('\n')) {
+      const level = trimmed.match(/^(#{1,3})/)[1].length + 2;
+      return `<h${level} class="msg-heading">${trimmed.replace(/^#{1,3}\s+/, '')}</h${level}>`;
+    }
+
     // Plain paragraph — join internal newlines as <br>
     return `<p>${trimmed.replace(/\n/g, '<br>')}</p>`;
   });
@@ -457,7 +483,10 @@ function renderMessages(messages) {
   for (const msg of messages) {
     box.appendChild(makeMessageNode(msg));
   }
-  box.scrollTop = box.scrollHeight;
+  box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
+  requestAnimationFrame(() => {
+    box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
+  });
 }
 
 function addTypingPlaceholder() {
@@ -561,16 +590,16 @@ async function refreshDocs(preselectedIds = null) {
 
     let deleteBtn = '';
     if (doc.status === 'ready') {
-      deleteBtn = `<button type="button" class="btn btn-sm btn-outline-danger delete-doc-btn" data-doc-id="${doc.id}" title="Delete document">×</button>`;
+      deleteBtn = `<button type="button" class="btn btn-sm btn-outline-danger delete-doc-btn" data-doc-id="${escapeHtml(String(doc.id))}" title="Delete document">×</button>`;
     }
 
     row.innerHTML = `
       <span class="small text-truncate">
-        <input class="form-check-input me-2" type="checkbox" name="docSelect" value="${doc.id}" ${disabled} ${checked} />
-        ${doc.name}
+        <input class="form-check-input me-2" type="checkbox" name="docSelect" value="${escapeHtml(String(doc.id))}" ${disabled} ${checked} />
+        ${escapeHtml(doc.name || '')}
       </span>
       <div class="d-flex align-items-center gap-2">
-        <span class="badge ${doc.status === 'ready' ? 'text-bg-success' : 'text-bg-secondary'}">${doc.status}</span>
+        <span class="badge ${doc.status === 'ready' ? 'text-bg-success' : 'text-bg-secondary'}">${escapeHtml(doc.status || '')}</span>
         ${deleteBtn}
       </div>
     `;
@@ -605,48 +634,22 @@ async function refreshDocs(preselectedIds = null) {
 }
 
 function renderKbSelect() {
-  const select = document.getElementById('chatKbSelect');
-  if (select) {
-    const current = select.value;
-    select.innerHTML = '<option value=\"\">No KB (all indexed docs)</option>';
-    for (const kb of kbCache) {
-      const opt = document.createElement('option');
-      opt.value = kb.id;
-      opt.textContent = `${kb.name} (${kb.document_count})`;
-      select.appendChild(opt);
-    }
-    select.value = current;
-  }
-
   const quickSelect = document.getElementById('quickKbSelect');
-  if (quickSelect) {
-    const quickCurrent = quickSelect.value;
-    quickSelect.innerHTML = '<option value=\"\">Choose Document</option>';
-    for (const kb of kbCache) {
-      const opt = document.createElement('option');
-      opt.value = kb.id;
-      opt.textContent = kb.name;
-      quickSelect.appendChild(opt);
-    }
-    const addKbOpt = document.createElement('option');
-    addKbOpt.value = '__add_kb__';
-    addKbOpt.textContent = 'Add Knowledge Base';
-    quickSelect.appendChild(addKbOpt);
-    quickSelect.value = (quickCurrent && quickCurrent !== '__add_kb__') ? quickCurrent : '';
-    syncQuickKbHint();
-  }
-}
-
-function populateNewChatKbSelect(selectedKbId = '') {
-  const select = document.getElementById('newChatKbSelect');
-  select.innerHTML = '<option value=\"\">No KB (all indexed docs)</option>';
+  if (!quickSelect) return;
+  const quickCurrent = quickSelect.value;
+  quickSelect.innerHTML = '<option value="">Choose Document</option>';
   for (const kb of kbCache) {
     const opt = document.createElement('option');
     opt.value = kb.id;
-    opt.textContent = `${kb.name} (${kb.document_count})`;
-    select.appendChild(opt);
+    opt.textContent = kb.name;
+    quickSelect.appendChild(opt);
   }
-  select.value = selectedKbId || '';
+  const addKbOpt = document.createElement('option');
+  addKbOpt.value = '__add_kb__';
+  addKbOpt.textContent = 'Add Knowledge Base';
+  quickSelect.appendChild(addKbOpt);
+  quickSelect.value = (quickCurrent && quickCurrent !== '__add_kb__') ? quickCurrent : '';
+  syncQuickKbHint();
 }
 
 async function setKbEditorMode(mode, kb = null) {
@@ -697,17 +700,19 @@ async function refreshKnowledgeBases() {
     const div = document.createElement('div');
     div.className = `kb-card ${editingKbId === kb.id ? 'active' : ''}`;
     div.dataset.kbId = kb.id;
+    const safeKbId = escapeHtml(String(kb.id));
+    const safeDocs = (kb.document_names || []).map((name) => escapeHtml(name)).join(', ') || 'No docs';
     div.innerHTML = `
       <div class="d-flex justify-content-between align-items-start gap-2">
         <div>
-          <div class="fw-semibold">${kb.name}</div>
-          <div class="small text-muted">${kb.document_names.join(', ') || 'No docs'}</div>
+          <div class="fw-semibold">${escapeHtml(kb.name || '')}</div>
+          <div class="small text-muted">${safeDocs}</div>
         </div>
-        <span class="badge text-bg-primary">${kb.document_count}</span>
+        <span class="badge text-bg-primary">${escapeHtml(String(kb.document_count ?? 0))}</span>
       </div>
       <div class="d-flex gap-2 mt-2">
-        <button class="btn btn-sm btn-outline-primary" data-action="use" data-kb-id="${kb.id}">Use in Chat</button>
-        <button class="btn btn-sm btn-outline-danger" data-action="delete" data-kb-id="${kb.id}">Delete</button>
+        <button class="btn btn-sm btn-outline-primary" data-action="use" data-kb-id="${safeKbId}">Use in Chat</button>
+        <button class="btn btn-sm btn-outline-danger" data-action="delete" data-kb-id="${safeKbId}">Delete</button>
       </div>
     `;
     list.appendChild(div);
@@ -732,8 +737,6 @@ async function refreshKnowledgeBases() {
         quickSelect.value = btn.dataset.kbId || '';
         syncQuickKbHint();
       }
-      const mainSelect = document.getElementById('chatKbSelect');
-      if (mainSelect) mainSelect.value = btn.dataset.kbId || '';
       setView('chats');
     });
   }
@@ -784,11 +787,7 @@ async function refreshChats() {
   list.innerHTML = '';
 
   if (currentChatId && !chats.some((c) => c.id === currentChatId)) {
-    currentChatId = null;
-    document.getElementById('activeChatTitle').textContent = '';
-    document.getElementById('chatMessages').innerHTML = '';
-    syncChatHeaderActions();
-    syncChatWorkspace();
+    clearActiveChat();
   }
 
   if (!chats.length) {
@@ -800,12 +799,12 @@ async function refreshChats() {
     const li = document.createElement('li');
     li.className = `list-group-item chat-item ${chat.status === 'inactive' ? 'inactive' : ''}`;
     li.dataset.chatId = chat.id;
-    const titleInitial = ((chat.title || 'C').trim()[0] || 'C').toUpperCase();
+    const titleInitial = escapeHtml(((chat.title || 'C').trim()[0] || 'C').toUpperCase());
     li.innerHTML = `
       <div class="d-flex justify-content-between align-items-start gap-2 chat-item-wrap">
         <div class="chat-item-avatar" aria-hidden="true">${titleInitial}</div>
         <div class="flex-grow-1 chat-item-main">
-          <div class="fw-semibold text-truncate">${chat.title}</div>
+          <div class="fw-semibold text-truncate">${escapeHtml(chat.title || '')}</div>
         </div>
       </div>
     `;
@@ -833,10 +832,10 @@ async function loadChat(chatId) {
     ? `KB: ${chat.knowledge_base_name}`
     : (chat.document_names.join(', ') || 'All indexed docs');
   document.getElementById('activeChatTitle').textContent = `${chat.title} (${sourceLabel})`;
-  renderMessages(chat.messages || []);
   highlightActiveChat();
   syncChatHeaderActions();
   syncChatWorkspace();
+  renderMessages(chat.messages || []);
   syncSendButtons();
 }
 
@@ -922,11 +921,7 @@ async function saveChatSettings() {
   if (currentChatId && (status === 'active' || showInactiveChats)) {
     await loadChat(currentChatId);
   } else if (currentChatId && status === 'inactive' && !showInactiveChats) {
-    currentChatId = null;
-    document.getElementById('activeChatTitle').textContent = '';
-    document.getElementById('chatMessages').innerHTML = '';
-    syncChatHeaderActions();
-    syncChatWorkspace();
+    clearActiveChat();
   }
 }
 
@@ -935,58 +930,6 @@ async function deleteChatFromSettingsModal() {
   const chatId = settingsChatId;
   closeChatSettingsModal();
   await deleteChat(chatId);
-}
-
-function openCreateChatModal() {
-  document.getElementById('newChatModalTitle').textContent = 'Create New Chat';
-  document.getElementById('newChatModalSubtitle').textContent = 'All fields are optional.';
-  document.getElementById('confirmNewChatBtn').textContent = 'Create Chat';
-  document.getElementById('newChatKbGroup').classList.remove('d-none');
-  const mainSelect = document.getElementById('chatKbSelect');
-  const quickSelect = document.getElementById('quickKbSelect');
-  const preselectedKb = (mainSelect && mainSelect.value) || (quickSelect && quickSelect.value) || '';
-  populateNewChatKbSelect(preselectedKb);
-  document.getElementById('newChatUserName').value = currentUserName || 'User';
-  document.getElementById('newChatAssistantName').value = currentAssistantName || 'Assistant';
-  setNewChatModalOpen(true);
-  document.getElementById('newChatUserName').focus();
-}
-
-function closeNewChatModal() {
-  setNewChatModalOpen(false);
-}
-
-async function createNewChatFromModal() {
-  const kbId = document.getElementById('newChatKbSelect').value || null;
-  const title = kbId ? 'New KB Chat' : 'New chat';
-  const userName = document.getElementById('newChatUserName').value.trim() || 'User';
-  const assistantName = document.getElementById('newChatAssistantName').value.trim() || 'Assistant';
-
-  const res = await fetch('/api/chats', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      title,
-      knowledge_base_id: kbId,
-      document_ids: [],
-      user_name: userName,
-      assistant_name: assistantName,
-    }),
-  });
-
-  if (!res.ok) {
-    alert('Could not create chat.');
-    return;
-  }
-
-  const chat = await res.json();
-  closeNewChatModal();
-  try {
-    await refreshChats();
-    await loadChat(chat.id);
-  } catch (_) {
-    // Modal is intentionally closed even if follow-up refresh/load fails.
-  }
 }
 
 async function startQuickChatFromLanding() {
@@ -1026,16 +969,14 @@ async function startQuickChatFromLanding() {
   await askQuestion();
 }
 
-async function confirmChatModal() {
-  await createNewChatFromModal();
-}
-
 async function askQuestion() {
   if (!currentChatId) {
     alert('Create or select a chat first.');
     return;
   }
+  if (isAwaitingResponse) return;
 
+  const targetChatId = currentChatId;
   const questionInput = document.getElementById('question');
   const question = questionInput.value.trim();
   if (!question) return;
@@ -1043,6 +984,8 @@ async function askQuestion() {
   const citation_mode = currentCitationMode;
   const top_k = currentTopK;
   questionInput.value = '';
+  questionInput.style.height = 'auto';
+  isAwaitingResponse = true;
   syncSendButtons();
 
   const box = document.getElementById('chatMessages');
@@ -1087,30 +1030,33 @@ async function askQuestion() {
 
   // Fall back to HTTP POST
   async function sendViaHttp() {
-    const res = await fetch(`/api/chats/${currentChatId}/ask`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, citation_mode, top_k }),
-    });
+    try {
+      const res = await fetch(`/api/chats/${targetChatId}/ask`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question, citation_mode, top_k }),
+      });
 
-    if (!res.ok) {
-      const typingRow = document.getElementById('typingRow');
-      if (typingRow) typingRow.remove();
-      let detail = 'Failed to query chat.';
-      try {
-        const err = await res.json();
-        if (err.detail) detail = err.detail;
-      } catch (_) { }
-      alert(detail);
+      if (!res.ok) {
+        const typingRow = document.getElementById('typingRow');
+        if (typingRow) typingRow.remove();
+        let detail = 'Failed to query chat.';
+        try {
+          const err = await res.json();
+          if (err.detail) detail = err.detail;
+        } catch (_) { }
+        alert(detail);
+        return;
+      }
+
+      const data = await res.json();
+      await renderChatWithTyping(data.messages || []);
+      renderCitations(data.citations || []);
+      await refreshChats();
+    } finally {
+      isAwaitingResponse = false;
       syncSendButtons();
-      return;
     }
-
-    const data = await res.json();
-    await renderChatWithTyping(data.messages || []);
-    renderCitations(data.citations || []);
-    await refreshChats();
-    syncSendButtons();
   }
 
   sendViaHttp();
@@ -1200,26 +1146,6 @@ async function saveKbEditor() {
   await setKbEditorMode('edit', kb);
 }
 
-async function setChatStatus(chatId, status) {
-  const res = await fetch(`/api/chats/${chatId}/status`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ status }),
-  });
-  if (!res.ok) {
-    alert('Failed to update chat status.');
-    return;
-  }
-  if (currentChatId === chatId && status === 'inactive' && !showInactiveChats) {
-    currentChatId = null;
-    document.getElementById('activeChatTitle').textContent = '';
-    document.getElementById('chatMessages').innerHTML = '';
-    syncChatHeaderActions();
-    syncChatWorkspace();
-  }
-  await refreshChats();
-}
-
 async function deleteChat(chatId) {
   const ok = window.confirm('Delete this chat permanently?');
   if (!ok) return;
@@ -1229,29 +1155,32 @@ async function deleteChat(chatId) {
     return;
   }
   if (currentChatId === chatId) {
-    currentChatId = null;
-    document.getElementById('activeChatTitle').textContent = '';
-    document.getElementById('chatMessages').innerHTML = '';
-    syncChatHeaderActions();
-    syncChatWorkspace();
+    clearActiveChat();
   }
   await refreshChats();
 }
 
 document.getElementById('menuChatsBtn').addEventListener('click', () => setView('chats'));
 document.getElementById('menuKbBtn').addEventListener('click', () => setView('kb'));
-document.getElementById('themeToggleBtn').addEventListener('click', toggleTheme);
 
 document.getElementById('newChatBtn').addEventListener('click', openCenteredNewChatInput);
-document.getElementById('closeNewChatModalBtn').addEventListener('click', closeNewChatModal);
-document.getElementById('cancelNewChatBtn').addEventListener('click', closeNewChatModal);
-document.getElementById('confirmNewChatBtn').addEventListener('click', confirmChatModal);
 document.getElementById('closeChatSettingsModalBtn').addEventListener('click', closeChatSettingsModal);
 document.getElementById('cancelChatSettingsBtn').addEventListener('click', closeChatSettingsModal);
 document.getElementById('saveChatSettingsBtn').addEventListener('click', saveChatSettings);
 document.getElementById('deleteChatFromSettingsBtn').addEventListener('click', deleteChatFromSettingsModal);
 document.getElementById('openChatSettingsBtn').addEventListener('click', () => openChatSettingsModal(currentChatId));
-document.getElementById('openAdditionalInfoBtn').addEventListener('click', () => setAdditionalInfoModalOpen(true));
+document.getElementById('openAdditionalInfoBtn').addEventListener('click', toggleSourcesPanel);
+document.getElementById('toggleSidebarBtn').addEventListener('click', () => {
+  const shell = document.getElementById('appShell');
+  if (shell) shell.classList.toggle('sidebar-collapsed');
+});
+const expandSidebarBtn = document.getElementById('expandSidebarBtn');
+if (expandSidebarBtn) {
+  expandSidebarBtn.addEventListener('click', () => {
+    const shell = document.getElementById('appShell');
+    if (shell) shell.classList.remove('sidebar-collapsed');
+  });
+}
 document.getElementById('quickSendBtn').addEventListener('click', startQuickChatFromLanding);
 document.getElementById('quickKbSelect').addEventListener('change', (event) => {
   if (event.target.value === '__add_kb__') {
@@ -1262,8 +1191,6 @@ document.getElementById('quickKbSelect').addEventListener('change', (event) => {
     if (kbName) kbName.focus();
     return;
   }
-  const primaryKb = document.getElementById('chatKbSelect');
-  if (primaryKb) primaryKb.value = event.target.value || '';
   syncQuickKbHint();
 });
 document.getElementById('closeAdditionalInfoModalBtn').addEventListener('click', closeAdditionalInfoModal);
@@ -1289,7 +1216,12 @@ document.getElementById('showInactiveChats').addEventListener('change', (event) 
   showInactiveChats = Boolean(event.target.checked);
   refreshChats();
 });
-document.getElementById('question').addEventListener('input', syncSendButtons);
+document.getElementById('question').addEventListener('input', (event) => {
+  const el = event.target;
+  el.style.height = 'auto';
+  el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  syncSendButtons();
+});
 document.getElementById('question').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
@@ -1307,11 +1239,6 @@ document.getElementById('quickQuestionInput').addEventListener('keydown', (event
     }
   }
 });
-document.getElementById('newChatModal').addEventListener('click', (event) => {
-  if (event.target.id === 'newChatModal') {
-    closeNewChatModal();
-  }
-});
 document.getElementById('chatSettingsModal').addEventListener('click', (event) => {
   if (event.target.id === 'chatSettingsModal') {
     closeChatSettingsModal();
@@ -1324,17 +1251,14 @@ document.getElementById('additionalInfoModal').addEventListener('click', (event)
 });
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    closeNewChatModal();
     closeChatSettingsModal();
     closeAdditionalInfoModal();
   }
 });
 
 (async function init() {
-  setNewChatModalOpen(false);
   setChatSettingsModalOpen(false);
   setAdditionalInfoModalOpen(false);
-  applyTheme(localStorage.getItem('rag_theme') || 'light');
   setView(currentView);
   syncChatHeaderActions();
   syncChatWorkspace();

@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 from app.core.config import settings
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 class SQLiteStore:
@@ -110,7 +114,7 @@ class SQLiteStore:
             )
 
     def create_document(self, doc_id: str, name: str, path: str) -> None:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             conn.execute(
                 """
@@ -123,7 +127,7 @@ class SQLiteStore:
     def update_document_status(
         self, doc_id: str, status: str, chunk_count: Optional[int] = None, error: Optional[str] = None
     ) -> None:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             if chunk_count is None:
                 conn.execute(
@@ -189,9 +193,9 @@ class SQLiteStore:
         user_name: str = "User",
         assistant_name: str = "Assistant",
         citation_mode: bool = True,
-        top_k: int = 5,
+        top_k: int = settings.retrieval_top_k,
     ) -> None:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO chats(id, title, knowledge_base_id, user_name, assistant_name, citation_mode, top_k, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -245,7 +249,7 @@ class SQLiteStore:
             "user_name": chat_row["user_name"] or "User",
             "assistant_name": chat_row["assistant_name"] or "Assistant",
             "citation_mode": bool(chat_row["citation_mode"]) if chat_row["citation_mode"] is not None else True,
-            "top_k": int(chat_row["top_k"] or 5),
+            "top_k": int(chat_row["top_k"] or settings.retrieval_top_k),
             "status": chat_row["status"] or "active",
         }
 
@@ -272,7 +276,7 @@ class SQLiteStore:
             return self._build_chat_summary(conn, row)
 
     def update_chat_status(self, chat_id: str, status: str) -> bool:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             exists = conn.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone()
             if not exists:
@@ -280,18 +284,6 @@ class SQLiteStore:
             conn.execute(
                 "UPDATE chats SET status = ?, updated_at = ? WHERE id = ?",
                 (status, now, chat_id),
-            )
-        return True
-
-    def update_chat_identities(self, chat_id: str, user_name: str, assistant_name: str) -> bool:
-        now = datetime.utcnow().isoformat()
-        with self._connect() as conn:
-            exists = conn.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone()
-            if not exists:
-                return False
-            conn.execute(
-                "UPDATE chats SET user_name = ?, assistant_name = ?, updated_at = ? WHERE id = ?",
-                (user_name, assistant_name, now, chat_id),
             )
         return True
 
@@ -327,26 +319,25 @@ class SQLiteStore:
             fields.append("top_k = ?")
             values.append(int(top_k))
 
-        if not fields:
-            return False
-
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             exists = conn.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone()
             if not exists:
                 return False
+            if not fields:
+                return True
             query = f"UPDATE chats SET {', '.join(fields)}, updated_at = ? WHERE id = ?"
             values.extend([now, chat_id])
             conn.execute(query, tuple(values))
         return True
 
     def touch_chat(self, chat_id: str) -> None:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now, chat_id))
 
     def update_chat_title(self, chat_id: str, title: str) -> bool:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             exists = conn.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone()
             if not exists:
@@ -358,7 +349,7 @@ class SQLiteStore:
         return True
 
     def add_chat_message(self, chat_id: str, role: str, content: str) -> None:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO chat_messages(chat_id, role, content, created_at) VALUES (?, ?, ?, ?)",
@@ -389,31 +380,31 @@ class SQLiteStore:
             conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
         return True
 
+    def _insert_kb_documents(self, conn: sqlite3.Connection, kb_id: str, document_ids: List[str]) -> None:
+        if not document_ids:
+            return
+        conn.executemany(
+            "INSERT OR IGNORE INTO knowledge_base_documents(knowledge_base_id, doc_id) VALUES (?, ?)",
+            [(kb_id, doc_id) for doc_id in document_ids],
+        )
+
     def create_knowledge_base(self, kb_id: str, name: str, document_ids: List[str]) -> None:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             conn.execute(
                 "INSERT INTO knowledge_bases(id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
                 (kb_id, name, now, now),
             )
-            for doc_id in document_ids:
-                conn.execute(
-                    "INSERT OR IGNORE INTO knowledge_base_documents(knowledge_base_id, doc_id) VALUES (?, ?)",
-                    (kb_id, doc_id),
-                )
+            self._insert_kb_documents(conn, kb_id, document_ids)
 
     def add_documents_to_knowledge_base(self, kb_id: str, document_ids: List[str]) -> None:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
-            for doc_id in document_ids:
-                conn.execute(
-                    "INSERT OR IGNORE INTO knowledge_base_documents(knowledge_base_id, doc_id) VALUES (?, ?)",
-                    (kb_id, doc_id),
-                )
+            self._insert_kb_documents(conn, kb_id, document_ids)
             conn.execute("UPDATE knowledge_bases SET updated_at = ? WHERE id = ?", (now, kb_id))
 
     def update_knowledge_base(self, kb_id: str, name: Optional[str], document_ids: List[str]) -> bool:
-        now = datetime.utcnow().isoformat()
+        now = _now_iso()
         with self._connect() as conn:
             exists = conn.execute("SELECT 1 FROM knowledge_bases WHERE id = ?", (kb_id,)).fetchone()
             if not exists:
@@ -423,11 +414,8 @@ class SQLiteStore:
                     "UPDATE knowledge_bases SET name = ?, updated_at = ? WHERE id = ?",
                     (name.strip(), now, kb_id),
                 )
-            for doc_id in document_ids:
-                conn.execute(
-                    "INSERT OR IGNORE INTO knowledge_base_documents(knowledge_base_id, doc_id) VALUES (?, ?)",
-                    (kb_id, doc_id),
-                )
+            conn.execute("DELETE FROM knowledge_base_documents WHERE knowledge_base_id = ?", (kb_id,))
+            self._insert_kb_documents(conn, kb_id, document_ids)
             conn.execute("UPDATE knowledge_bases SET updated_at = ? WHERE id = ?", (now, kb_id))
         return True
 
@@ -501,5 +489,4 @@ class SQLiteStore:
                 "DELETE FROM knowledge_bases WHERE id = ?",
                 (kb_id,),
             )
-            conn.commit()
             return True
