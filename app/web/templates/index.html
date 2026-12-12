@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
-    <link rel="stylesheet" href="/static/styles.css?v=8" />
+    <link rel="stylesheet" href="/static/styles.css?v=21" />
   </head>
   <body>
     <main id="appShell" class="app-shell">
@@ -82,6 +82,16 @@
 
           <div id="kbList" class="kb-sidebar-list"></div>
         </section>
+
+        <footer class="side-footer">
+          <button id="openGeneralSettingsBtn" class="side-footer-btn" type="button">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span>General Settings</span>
+          </button>
+        </footer>
       </aside>
 
       <!-- Main Chat / KB Stage -->
@@ -232,6 +242,141 @@
             </div>
           </div>
         </section>
+
+        <section id="settingsView" class="stage-view d-none">
+          <div class="settings-workspace">
+            <header class="kb-header">
+              <div class="d-flex align-items-center justify-content-between gap-3">
+                <div>
+                  <h1 class="kb-title">General Settings</h1>
+                  <p class="kb-subtitle">Configure LLM models, retrieval defaults, and inspect local storage.</p>
+                </div>
+                <button id="closeSettingsViewBtn" class="ghost-btn ghost-btn-sm" type="button">Back to Chats</button>
+              </div>
+            </header>
+
+            <div class="segmented-nav settings-tabs mb-4" role="tablist" aria-label="Settings sections">
+              <button id="genTabGeneralBtn" class="seg-btn is-active" type="button" role="tab" aria-selected="true">General</button>
+              <button id="genTabModelsBtn" class="seg-btn" type="button" role="tab" aria-selected="false">Models</button>
+              <button id="genTabEmbeddingsBtn" class="seg-btn" type="button" role="tab" aria-selected="false">Embeddings</button>
+              <button id="genTabDbBtn" class="seg-btn" type="button" role="tab" aria-selected="false">Database</button>
+            </div>
+
+            <div id="genGeneralSection" class="m3-card">
+              <h2 class="card-title mb-1">Retrieval &amp; Connection</h2>
+              <p class="card-desc">Runtime settings are applied immediately and persisted to <code>.env</code>.</p>
+
+              <label class="field-label" for="genSettingsOllamaUrl">Ollama Base URL</label>
+              <input id="genSettingsOllamaUrl" type="text" class="m3-input mb-3" placeholder="http://localhost:11434" />
+
+              <div class="settings-grid-2 mb-3">
+                <div>
+                  <label class="field-label" for="genSettingsTopK">Default Top K</label>
+                  <input id="genSettingsTopK" type="number" min="1" max="20" class="m3-input" />
+                </div>
+                <div>
+                  <label class="field-label" for="genSettingsMaxContext">Max Context Chars</label>
+                  <input id="genSettingsMaxContext" type="number" min="500" max="20000" step="100" class="m3-input" />
+                </div>
+                <div>
+                  <label class="field-label" for="genSettingsChunkSize">Chunk Size</label>
+                  <input id="genSettingsChunkSize" type="number" min="200" max="4000" step="50" class="m3-input" />
+                </div>
+                <div>
+                  <label class="field-label" for="genSettingsChunkOverlap">Chunk Overlap</label>
+                  <input id="genSettingsChunkOverlap" type="number" min="0" max="1000" step="25" class="m3-input" />
+                </div>
+              </div>
+
+              <div class="dialog-actions">
+                <span id="genSettingsEmbeddingNote" class="settings-footnote"></span>
+                <button id="saveGeneralSettingsBtn" class="primary-btn" type="button">Save Settings</button>
+              </div>
+            </div>
+
+            <div id="genModelsSection" class="d-none">
+              <div class="kb-grid">
+                <section class="m3-card">
+                  <div class="card-head">
+                    <h2 class="card-title">Available Locally</h2>
+                    <button id="refreshLocalModelsBtn" class="ghost-btn ghost-btn-sm" type="button">Refresh</button>
+                  </div>
+                  <p class="card-desc">Select the active Ollama model for chat responses.</p>
+
+                  <label class="field-label" for="genSettingsModel">Active Model</label>
+                  <div class="d-flex gap-2 mb-3">
+                    <select id="genSettingsModel" class="m3-input"></select>
+                    <button id="applyActiveModelBtn" class="primary-btn" type="button">Use</button>
+                  </div>
+
+                  <div id="localModelsList" class="db-inspector-list"></div>
+                </section>
+
+                <section class="m3-card">
+                  <div class="card-head">
+                    <h2 class="card-title">Download Open-Source Models</h2>
+                    <button id="fetchAvailableModelsBtn" class="ghost-btn ghost-btn-sm" type="button">Fetch List</button>
+                  </div>
+                  <p class="card-desc">Scroll open-source models and click Download on any item.</p>
+
+                  <div id="pullModelProgressWrap" class="pull-progress-wrap d-none mb-3">
+                    <div id="pullModelStatus" class="db-inspector-meta mb-1">Starting...</div>
+                    <div class="pull-progress-track">
+                      <div id="pullModelBar" class="pull-progress-bar"></div>
+                    </div>
+                  </div>
+
+                  <div id="downloadModelsList" class="db-inspector-list db-inspector-tall"></div>
+                </section>
+              </div>
+            </div>
+
+            <div id="genEmbeddingsSection" class="d-none">
+              <div class="kb-grid">
+                <section class="m3-card">
+                  <div class="card-head">
+                    <h2 class="card-title">Available Locally</h2>
+                    <button id="refreshLocalEmbeddingsBtn" class="ghost-btn ghost-btn-sm" type="button">Refresh</button>
+                  </div>
+                  <p class="card-desc">Select an embedding model cached on disk. Switching requires re-ingesting existing KBs.</p>
+
+                  <label class="field-label" for="genSettingsEmbeddingModel">Active Embedding Model</label>
+                  <div class="d-flex gap-2 mb-3">
+                    <select id="genSettingsEmbeddingModel" class="m3-input"></select>
+                    <button id="applyEmbeddingModelBtn" class="primary-btn" type="button">Use</button>
+                  </div>
+
+                  <div id="localEmbeddingsList" class="db-inspector-list"></div>
+                </section>
+
+                <section class="m3-card">
+                  <div class="card-head">
+                    <h2 class="card-title">Download Embedding Models</h2>
+                    <button id="fetchAvailableEmbeddingsBtn" class="ghost-btn ghost-btn-sm" type="button">Fetch List</button>
+                  </div>
+                  <p class="card-desc">Live sentence-transformers models from HuggingFace Hub.</p>
+
+                  <div id="embeddingDownloadStatus" class="d-none mb-3"></div>
+                  <div id="downloadEmbeddingsList" class="db-inspector-list db-inspector-tall"></div>
+                </section>
+              </div>
+            </div>
+
+            <div id="genDbSection" class="d-none">
+              <div class="m3-card">
+                <div class="db-status-head">
+                  <div>
+                    <div class="db-status-title">Current Database</div>
+                    <div id="genSettingsDbPaths" class="db-status-paths">Loading...</div>
+                  </div>
+                  <button id="clearDbBtn" class="danger-btn" type="button">Clear DB</button>
+                </div>
+                <div id="genSettingsDbStats" class="db-status-counts mb-3"></div>
+                <div id="dbInspectorList" class="db-inspector-list db-inspector-tall"></div>
+              </div>
+            </div>
+          </div>
+        </section>
       </section>
 
       <!-- Right Collapsible Sources Drawer -->
@@ -302,6 +447,6 @@
       </div>
     </div>
 
-    <script src="/static/app.js?v=10"></script>
+    <script src="/static/app.js?v=21"></script>
   </body>
 </html>

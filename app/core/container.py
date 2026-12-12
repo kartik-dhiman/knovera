@@ -9,6 +9,7 @@ from app.retrieval.retriever import Retriever
 from app.services.chat_service import ChatService
 from app.services.document_service import DocumentService
 from app.services.knowledge_base_service import KnowledgeBaseService
+from app.services.settings_service import SettingsService
 
 
 class Container:
@@ -23,6 +24,7 @@ class Container:
         self.documents = DocumentService(self.sqlite, self.vector, self.ingestion)
         self.knowledge_bases = KnowledgeBaseService(self.sqlite)
         self.chats = ChatService(self.sqlite, self.retriever, self.llm)
+        self.settings = SettingsService(self.sqlite, self.vector, self.llm, embedder=self.embedder)
 
 
 container = Container()

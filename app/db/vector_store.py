@@ -38,3 +38,30 @@ class VectorStore:
 
     def delete_document_chunks(self, doc_id: str) -> None:
         self.collection.delete(where={"doc_id": doc_id})
+
+    def count(self) -> int:
+        return int(self.collection.count())
+
+    def list_chunks(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
+        data = self.collection.get(limit=limit, offset=offset, include=["documents", "metadatas"])
+        ids = data.get("ids") or []
+        docs = data.get("documents") or []
+        metas = data.get("metadatas") or []
+        items: List[Dict[str, Any]] = []
+        for chunk_id, text, meta in zip(ids, docs, metas):
+            meta = meta or {}
+            items.append({
+                "id": chunk_id,
+                "doc_name": meta.get("doc_name", "unknown"),
+                "page": int(meta.get("page", 0)),
+                "chunk_index": int(meta.get("chunk_index", 0)),
+                "preview": (text or "")[:180],
+            })
+        return items
+
+    def clear(self) -> None:
+        self.client.delete_collection(name=settings.collection_name)
+        self.collection = self.client.get_or_create_collection(
+            name=settings.collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )

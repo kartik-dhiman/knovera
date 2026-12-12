@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Dict, List
 from uuid import uuid4
 
+from app.core.config import settings
 from app.core.exceptions import InternalError, NotFoundError
 from app.db.sqlite import SQLiteStore
 from app.schemas.knowledge_base import (
@@ -31,7 +32,13 @@ class KnowledgeBaseService:
     def create_knowledge_base(self, payload: KnowledgeBaseCreateRequest) -> KnowledgeBaseSummary:
         valid_doc_ids = self.sqlite.filter_existing_ready_document_ids(payload.document_ids)
         kb_id = str(uuid4())
-        self.sqlite.create_knowledge_base(kb_id=kb_id, name=payload.name.strip(), document_ids=valid_doc_ids)
+        self.sqlite.create_knowledge_base(
+            kb_id=kb_id,
+            name=payload.name.strip(),
+            document_ids=valid_doc_ids,
+            embedding_model=settings.embedding_model,
+            llm_model=settings.ollama_model,
+        )
         kb = self.sqlite.get_knowledge_base(kb_id)
         if not kb:
             raise InternalError("Knowledge base creation failed")

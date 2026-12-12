@@ -1042,3 +1042,273 @@ summary:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+/* ── Sidebar Footer & General Settings Modal ─────────────────────────────── */
+.side-footer {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.side-footer-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms var(--ease), color 150ms var(--ease);
+}
+
+.side-footer-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.m3-dialog-lg {
+  width: min(540px, 100%);
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
+.settings-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.db-status-card {
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.db-status-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.db-status-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.db-status-paths {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.db-status-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.db-stat-pill {
+  font-size: 0.74rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
+}
+
+.settings-footnote {
+  font-size: 0.72rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-stat-pill {
+  cursor: pointer;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.db-stat-pill:hover {
+  border-color: var(--border-strong);
+}
+
+.db-stat-pill.is-active {
+  background: var(--accent-tint);
+  border-color: rgba(59, 130, 246, 0.45);
+  color: var(--accent-bright);
+}
+
+.db-inspector-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.db-inspector-item {
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 11px;
+  font-size: 0.82rem;
+}
+
+.db-inspector-title {
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 2px;
+}
+
+.db-inspector-meta {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.db-inspector-preview {
+  margin-top: 5px;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.pull-model-box {
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preset-chip {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 140ms var(--ease), border-color 140ms var(--ease);
+}
+
+.preset-chip:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.pull-progress-track {
+  width: 100%;
+  height: 6px;
+  background: var(--surface-elevated);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.pull-progress-bar {
+  width: 0%;
+  height: 100%;
+  background: var(--accent-bright);
+  transition: width 120ms linear;
+}
+
+.settings-workspace {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 28px 24px;
+  max-width: 1040px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.settings-tabs {
+  grid-template-columns: repeat(4, 1fr);
+  max-width: 460px;
+}
+
+.db-inspector-tall {
+  max-height: 420px;
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.model-row-info {
+  min-width: 0;
+  flex: 1;
+}
+
+/* ── Knovera Logo + 6 Orbiting Dots Loader ───────────────────────────────── */
+.orbit-loader {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.orbit-logo {
+  width: 18px;
+  height: 18px;
+  opacity: 0.92;
+}
+
+.orbit-ring {
+  position: absolute;
+  inset: 0;
+  animation: orbitSpin 1.25s linear infinite;
+}
+
+.orbit-ring span {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4.5px;
+  height: 4.5px;
+  margin: -2.25px 0 0 -2.25px;
+  border-radius: 50%;
+  background: var(--accent-bright);
+}
+
+.orbit-ring span:nth-child(1) { transform: rotate(0deg) translateY(-16px); opacity: 1; }
+.orbit-ring span:nth-child(2) { transform: rotate(60deg) translateY(-16px); opacity: 0.85; }
+.orbit-ring span:nth-child(3) { transform: rotate(120deg) translateY(-16px); opacity: 0.7; }
+.orbit-ring span:nth-child(4) { transform: rotate(180deg) translateY(-16px); opacity: 0.55; }
+.orbit-ring span:nth-child(5) { transform: rotate(240deg) translateY(-16px); opacity: 0.4; }
+.orbit-ring span:nth-child(6) { transform: rotate(300deg) translateY(-16px); opacity: 0.25; }
+
+@keyframes orbitSpin {
+  to { transform: rotate(360deg); }
+}
+
+.loader-block {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px 12px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}

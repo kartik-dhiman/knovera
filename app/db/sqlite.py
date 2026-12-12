@@ -74,6 +74,8 @@ class SQLiteStore:
                 CREATE TABLE IF NOT EXISTS knowledge_bases (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
+                    embedding_model TEXT DEFAULT '',
+                    llm_model TEXT DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
@@ -101,6 +103,11 @@ class SQLiteStore:
                 conn.execute("ALTER TABLE chats ADD COLUMN top_k INTEGER DEFAULT 5")
             if "status" not in columns:
                 conn.execute("ALTER TABLE chats ADD COLUMN status TEXT DEFAULT 'active'")
+            kb_columns = [r["name"] for r in conn.execute("PRAGMA table_info(knowledge_bases)").fetchall()]
+            if "embedding_model" not in kb_columns:
+                conn.execute("ALTER TABLE knowledge_bases ADD COLUMN embedding_model TEXT DEFAULT ''")
+            if "llm_model" not in kb_columns:
+                conn.execute("ALTER TABLE knowledge_bases ADD COLUMN llm_model TEXT DEFAULT ''")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS chat_messages (
@@ -148,11 +155,14 @@ class SQLiteStore:
                     (status, chunk_count, error, now, doc_id),
                 )
 
-    def list_documents(self) -> List[Dict[str, Any]]:
+    def list_documents(self, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
+        query = "SELECT id, name, path, status, created_at, updated_at, chunk_count, error FROM documents ORDER BY created_at DESC"
+        params: tuple[Any, ...] = ()
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params = (limit, offset)
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT id, name, path, status, created_at, updated_at, chunk_count, error FROM documents ORDER BY created_at DESC"
-            ).fetchall()
+            rows = conn.execute(query, params).fetchall()
         return [dict(r) for r in rows]
 
     def get_document(self, doc_id: str) -> Optional[Dict[str, Any]]:
@@ -253,16 +263,20 @@ class SQLiteStore:
             "status": chat_row["status"] or "active",
         }
 
-    def list_chats(self, include_inactive: bool = False) -> List[Dict[str, Any]]:
+    def list_chats(
+        self, include_inactive: bool = False, limit: Optional[int] = None, offset: int = 0
+    ) -> List[Dict[str, Any]]:
+        where = "" if include_inactive else "WHERE status = 'active' "
+        query = (
+            "SELECT id, title, knowledge_base_id, user_name, assistant_name, citation_mode, top_k, status, created_at, updated_at "
+            f"FROM chats {where}ORDER BY updated_at DESC"
+        )
+        params: tuple[Any, ...] = ()
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params = (limit, offset)
         with self._connect() as conn:
-            if include_inactive:
-                rows = conn.execute(
-                    "SELECT id, title, knowledge_base_id, user_name, assistant_name, citation_mode, top_k, status, created_at, updated_at FROM chats ORDER BY updated_at DESC"
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT id, title, knowledge_base_id, user_name, assistant_name, citation_mode, top_k, status, created_at, updated_at FROM chats WHERE status = 'active' ORDER BY updated_at DESC"
-                ).fetchall()
+            rows = conn.execute(query, params).fetchall()
             return [self._build_chat_summary(conn, row) for row in rows]
 
     def get_chat(self, chat_id: str) -> Optional[Dict[str, Any]]:
@@ -388,12 +402,19 @@ class SQLiteStore:
             [(kb_id, doc_id) for doc_id in document_ids],
         )
 
-    def create_knowledge_base(self, kb_id: str, name: str, document_ids: List[str]) -> None:
+    def create_knowledge_base(
+        self,
+        kb_id: str,
+        name: str,
+        document_ids: List[str],
+        embedding_model: str = "",
+        llm_model: str = "",
+    ) -> None:
         now = _now_iso()
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO knowledge_bases(id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                (kb_id, name, now, now),
+                "INSERT INTO knowledge_bases(id, name, embedding_model, llm_model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (kb_id, name, embedding_model, llm_model, now, now),
             )
             self._insert_kb_documents(conn, kb_id, document_ids)
 
@@ -433,6 +454,8 @@ class SQLiteStore:
         return {
             "id": kb_row["id"],
             "name": kb_row["name"],
+            "embedding_model": kb_row["embedding_model"] or "",
+            "llm_model": kb_row["llm_model"] or "",
             "created_at": kb_row["created_at"],
             "updated_at": kb_row["updated_at"],
             "document_ids": [d["id"] for d in docs],
@@ -440,17 +463,20 @@ class SQLiteStore:
             "document_count": len(docs),
         }
 
-    def list_knowledge_bases(self) -> List[Dict[str, Any]]:
+    def list_knowledge_bases(self, limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
+        query = "SELECT id, name, embedding_model, llm_model, created_at, updated_at FROM knowledge_bases ORDER BY updated_at DESC"
+        params: tuple[Any, ...] = ()
+        if limit is not None:
+            query += " LIMIT ? OFFSET ?"
+            params = (limit, offset)
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT id, name, created_at, updated_at FROM knowledge_bases ORDER BY updated_at DESC"
-            ).fetchall()
+            rows = conn.execute(query, params).fetchall()
             return [self._build_kb_summary(conn, row) for row in rows]
 
     def get_knowledge_base(self, kb_id: str) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT id, name, created_at, updated_at FROM knowledge_bases WHERE id = ?",
+                "SELECT id, name, embedding_model, llm_model, created_at, updated_at FROM knowledge_bases WHERE id = ?",
                 (kb_id,),
             ).fetchone()
             if not row:
@@ -490,3 +516,22 @@ class SQLiteStore:
                 (kb_id,),
             )
             return True
+
+    def get_stats(self) -> Dict[str, int]:
+        with self._connect() as conn:
+            docs = conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+            chats = conn.execute("SELECT COUNT(*) FROM chats").fetchone()[0]
+            kbs = conn.execute("SELECT COUNT(*) FROM knowledge_bases").fetchone()[0]
+        return {"documents": int(docs), "chats": int(chats), "knowledge_bases": int(kbs)}
+
+    def clear_all(self) -> None:
+        with self._connect() as conn:
+            for table in (
+                "chat_messages",
+                "chat_documents",
+                "chats",
+                "knowledge_base_documents",
+                "knowledge_bases",
+                "documents",
+            ):
+                conn.execute(f"DELETE FROM {table}")

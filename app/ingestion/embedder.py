@@ -10,7 +10,14 @@ from app.core.utils import normalize_text
 
 class Embedder:
     def __init__(self) -> None:
-        self.model = SentenceTransformer(settings.embedding_model)
+        self.model_name = settings.embedding_model
+        self.model = SentenceTransformer(self.model_name)
+
+    def set_model(self, model_name: str) -> None:
+        if model_name == self.model_name:
+            return
+        self.model = SentenceTransformer(model_name)
+        self.model_name = model_name
 
     def embed_texts(self, texts: List[str]) -> List[List[float]]:
         if not texts:

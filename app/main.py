@@ -12,6 +12,7 @@ from app.api.documents import router as documents_router
 from app.api.ingest import router as ingest_router
 from app.api.knowledge_bases import router as knowledge_bases_router
 from app.api.query import router as query_router
+from app.api.settings import router as settings_router
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.core.logging import setup_logging
@@ -44,6 +45,7 @@ app.include_router(query_router, prefix="/api")
 app.include_router(documents_router, prefix="/api")
 app.include_router(chats_router, prefix="/api")
 app.include_router(knowledge_bases_router, prefix="/api")
+app.include_router(settings_router, prefix="/api")
 
 
 @app.get("/health")
