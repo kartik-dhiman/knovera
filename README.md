@@ -25,7 +25,6 @@
   <a href="#interface">Interface</a> &middot;
   <a href="#quick-start">Quick Start</a> &middot;
   <a href="#configuration">Configuration</a> &middot;
-  <a href="#api-usage">API</a> &middot;
   <a href="#testing">Testing</a> &middot;
   <a href="#documentation">Docs</a>
 </p>
@@ -75,7 +74,6 @@ Knovera automatically detects non-Latin scripts in both context and questions vi
 - [Interface](#interface)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
-- [API Usage](#api-usage)
 - [Project Structure](#project-structure)
 - [Testing](#testing)
 - [Documentation](#documentation)
@@ -88,83 +86,9 @@ Knovera automatically detects non-Latin scripts in both context and questions vi
 
 Knovera separates HTTP/WebSocket transport (`app/api/`), domain services (`app/services/`), processing pipelines (`app/ingestion/`, `app/retrieval/`, `app/generation/`), and storage adapters (`app/db/`), wired together through a central `ServiceContainer` (`app/core/container.py`).
 
-### System Architecture (Mermaid)
-
-```mermaid
-flowchart LR
-    Client["Browser SPA (app/web)"] -->|"REST + WebSocket"| API["FastAPI Routers (app/api)"]
-
-    subgraph Services["Service Layer (ServiceContainer)"]
-        S_DOC["DocumentService + BackgroundTasks"]
-        S_KB["KnowledgeBaseService"]
-        S_CHAT["ChatService"]
-        S_SET["SettingsService / ModelCatalogService / DatabaseAdminService"]
-    end
-
-    API --> Services
-
-    S_DOC --> P_ING["Ingestion: PyMuPDF -> Chunker -> Embedder"]
-    S_CHAT --> P_RAG["RAG: rag_pipeline -> Retriever -> prompt_builder -> LLMClient"]
-    S_KB --> SQLITE[("SQLite (data/app.db)")]
-
-    P_ING --> DISK["Local Disk (data/uploads/)"]
-    P_ING --> SQLITE
-    P_ING --> CHROMA[("ChromaDB (data/chroma)")]
-
-    P_RAG --> CHROMA
-    P_RAG --> SQLITE
-    P_RAG --> OLLAMA["Local Ollama (/api/chat)"]
-
-    S_SET --> OLLAMA
-    S_SET --> HF["HuggingFace Cache & Hub"]
-    S_SET --> SQLITE
-    S_SET --> CHROMA
-```
-
-### Query & Streaming Data Flow
-
-```mermaid
-sequenceDiagram
-    actor User
-    participant UI as Browser (app.js + markdown.js)
-    participant WS as WS /api/chats/ws/{chat_id}
-    participant Chat as ChatService
-    participant RAG as rag_pipeline + Retriever
-    participant LLM as prompt_builder + LLMClient
-    participant DB as SQLite & ChromaDB
-
-    User->>UI: Ask question
-    UI->>WS: JSON {question, citation_mode, top_k}
-    WS-->>UI: {"type": "info", "message": "retrieving context"}
-    WS->>Chat: prepare_turn(chat_id, question, top_k, citation_mode)
-    Chat->>DB: Persist user message & resolve KB/doc scope
-    Chat->>RAG: is_broad_question() -> retrieve top-k chunks
-    RAG->>DB: Embed query -> ChromaDB cosine search
-    RAG->>LLM: build_messages() with strict grounding rules
-    WS-->>UI: {"type": "info", "message": "generating answer"}
-
-    WS->>Chat: stream_tokens(prompt, max_tokens)
-    Chat->>LLM: Ollama /api/chat (stream=true, temperature=0.0)
-    loop Token stream (chunk_size=1)
-        LLM-->>WS: {"type": "token", "content": "..."}
-        WS-->>UI: 60fps rAF Markdown preview
-    end
-
-    WS->>Chat: finalize_turn() -> sanitize_llm_answer() + build_citations()
-    Chat->>DB: Save message & citations_json
-    WS-->>UI: {"type": "complete", "answer", "citations", "messages"}
-    UI->>UI: renderAssistantMessageHtml(answer, citations)
-```
-
-### Retrieval & Query Modes
-
-| Mode / Endpoint | Streaming | History & Citations Persisted | Retrieval Floor (`top_k`) | Context Budget |
-|---|---|---|---|---|
-| `WS /api/chats/ws/{chat_id}` | Yes (token-by-token) | Yes (`chat_messages.citations_json`) | `max(top_k, 5)` / `max(top_k * 2, 8)` broad | `4000` / `6000` chars |
-| `POST /api/chats/{chat_id}/ask` | No (single JSON response) | Yes (`chat_messages.citations_json`) | `max(top_k, 5)` / `max(top_k * 2, 8)` broad | `4000` / `6000` chars |
-| `POST /api/query` | No (stateless) | No | `max(top_k, 5)` / `max(top_k * 2, 8)` broad | `4000` / `6000` chars |
-
-> For internal implementation details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/RAG_PIPELINE.md](docs/RAG_PIPELINE.md), and [docs/FRONTEND.md](docs/FRONTEND.md).
+- **Full-Size Diagrams &amp; Query Modes:** See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the Mermaid System Architecture, End-to-End Query &amp; Streaming Data Flow, and Retrieval &amp; Query Modes comparison.
+- **Pipeline &amp; Frontend Internals:** See [docs/RAG_PIPELINE.md](docs/RAG_PIPELINE.md) and [docs/FRONTEND.md](docs/FRONTEND.md).
+- **API Reference &amp; Examples:** See [docs/API.md](docs/API.md) for all REST/WebSocket endpoints, schemas, and `curl` examples.
 
 ---
 
@@ -278,53 +202,6 @@ Copy `.env.example` to `.env` or configure settings at runtime via **Settings** 
 </details>
 
 > **Note:** Changing `EMBEDDING_MODEL` only applies to newly ingested documents. Existing Knowledge Bases record the embedding and LLM models they were created with; use **Clear DB** in Settings before re-ingesting if you switch embedding models.
-
----
-
-## API Usage
-
-### Endpoint Summary
-
-| Domain | Endpoints |
-|---|---|
-| **Ingest &amp; Docs** | `POST /api/ingest`, `GET /api/documents`, `DELETE /api/documents/{doc_id}` |
-| **Knowledge Bases** | `GET /api/knowledge-bases`, `POST /api/knowledge-bases`, `GET /api/knowledge-bases/{kb_id}`, `PATCH /api/knowledge-bases/{kb_id}`, `POST /api/knowledge-bases/{kb_id}/documents`, `DELETE /api/knowledge-bases/{kb_id}` |
-| **Chats &amp; Query** | `GET /api/chats`, `POST /api/chats`, `GET /api/chats/{chat_id}`, `POST /api/chats/{chat_id}/ask`, `WS /api/chats/ws/{chat_id}`, `PATCH /api/chats/{chat_id}/settings`, `PATCH /api/chats/{chat_id}/status`, `DELETE /api/chats/{chat_id}`, `POST /api/query` |
-| **Settings &amp; Admin** | `GET /api/settings`, `PATCH /api/settings`, `GET /api/settings/models`, `POST /api/settings/models/pull`, `GET /api/settings/embeddings`, `POST /api/settings/embeddings/pull`, `GET /api/settings/db-inspect`, `POST /api/settings/clear-db` |
-| **Health** | `GET /health` |
-
-<details>
-<summary><strong>Practical API Examples (<code>curl</code>)</strong></summary>
-
-<br />
-
-```bash
-# 1. Health check
-curl -s http://127.0.0.1:8000/health
-
-# 2. Upload one or more PDFs
-curl -s -X POST http://127.0.0.1:8000/api/ingest \
-  -F "files=@/path/to/document.pdf"
-
-# 3. Create a Knowledge Base
-curl -s -X POST http://127.0.0.1:8000/api/knowledge-bases \
-  -H "Content-Type: application/json" \
-  -d '{"name": "Engineering Docs", "document_ids": ["<doc_uuid>"]}'
-
-# 4. Run a stateless RAG query
-curl -s -X POST http://127.0.0.1:8000/api/query \
-  -H "Content-Type: application/json" \
-  -d '{"question": "Summarize the key points", "citation_mode": true, "top_k": 5}'
-
-# 5. Update runtime settings
-curl -s -X PATCH http://127.0.0.1:8000/api/settings \
-  -H "Content-Type: application/json" \
-  -d '{"ollama_model": "qwen3.5:9b", "chunk_size": 900, "chunk_overlap": 150}'
-```
-
-</details>
-
-See [docs/API.md](docs/API.md) for full request/response schemas, validation rules, and WebSocket event formats.
 
 ---
 

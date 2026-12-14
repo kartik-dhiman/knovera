@@ -2,6 +2,42 @@
 
 All REST endpoints are mounted under `/api` (except `/health`) and return JSON. Validation errors return `422 Unprocessable Entity` (FastAPI/Pydantic) or `400 Bad Request` (`BadRequestError`). Missing resources return `404 Not Found` (`NotFoundError`).
 
+## Endpoint Summary
+
+| Domain | Endpoints |
+|---|---|
+| **Ingest &amp; Docs** | `POST /api/ingest`, `GET /api/documents`, `DELETE /api/documents/{doc_id}` |
+| **Knowledge Bases** | `GET /api/knowledge-bases`, `POST /api/knowledge-bases`, `GET /api/knowledge-bases/{kb_id}`, `PATCH /api/knowledge-bases/{kb_id}`, `POST /api/knowledge-bases/{kb_id}/documents`, `DELETE /api/knowledge-bases/{kb_id}` |
+| **Chats &amp; Query** | `GET /api/chats`, `POST /api/chats`, `GET /api/chats/{chat_id}`, `POST /api/chats/{chat_id}/ask`, `WS /api/chats/ws/{chat_id}`, `PATCH /api/chats/{chat_id}/settings`, `PATCH /api/chats/{chat_id}/status`, `DELETE /api/chats/{chat_id}`, `POST /api/query` |
+| **Settings &amp; Admin** | `GET /api/settings`, `PATCH /api/settings`, `GET /api/settings/models`, `POST /api/settings/models/pull`, `GET /api/settings/embeddings`, `POST /api/settings/embeddings/pull`, `GET /api/settings/db-inspect`, `POST /api/settings/clear-db` |
+| **Health** | `GET /health` |
+
+## Quick `curl` Examples
+
+```bash
+# 1. Health check
+curl -s http://127.0.0.1:8000/health
+
+# 2. Upload one or more PDFs
+curl -s -X POST http://127.0.0.1:8000/api/ingest \
+  -F "files=@/path/to/document.pdf"
+
+# 3. Create a Knowledge Base
+curl -s -X POST http://127.0.0.1:8000/api/knowledge-bases \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Engineering Docs", "document_ids": ["<doc_uuid>"]}'
+
+# 4. Run a stateless RAG query
+curl -s -X POST http://127.0.0.1:8000/api/query \
+  -H "Content-Type: application/json" \
+  -d '{"question": "Summarize the key points", "citation_mode": true, "top_k": 5}'
+
+# 5. Update runtime settings
+curl -s -X PATCH http://127.0.0.1:8000/api/settings \
+  -H "Content-Type: application/json" \
+  -d '{"ollama_model": "qwen3.5:9b", "chunk_size": 900, "chunk_overlap": 150}'
+```
+
 ---
 
 ## Health

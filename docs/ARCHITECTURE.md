@@ -17,6 +17,49 @@ Knovera is a local-first, multilingual Retrieval-Augmented Generation (RAG) plat
 
 ---
 
+## System Architecture (Mermaid)
+
+```mermaid
+flowchart LR
+    Client["Browser SPA (app/web)"] -->|"REST + WebSocket"| API["FastAPI Routers (app/api)"]
+
+    subgraph Services["Service Layer (ServiceContainer)"]
+        S_DOC["DocumentService + BackgroundTasks"]
+        S_KB["KnowledgeBaseService"]
+        S_CHAT["ChatService"]
+        S_SET["SettingsService / ModelCatalogService / DatabaseAdminService"]
+    end
+
+    API --> Services
+
+    S_DOC --> P_ING["Ingestion: PyMuPDF -> Chunker -> Embedder"]
+    S_CHAT --> P_RAG["RAG: rag_pipeline -> Retriever -> prompt_builder -> LLMClient"]
+    S_KB --> SQLITE[("SQLite (data/app.db)")]
+
+    P_ING --> DISK["Local Disk (data/uploads/)"]
+    P_ING --> SQLITE
+    P_ING --> CHROMA[("ChromaDB (data/chroma)")]
+
+    P_RAG --> CHROMA
+    P_RAG --> SQLITE
+    P_RAG --> OLLAMA["Local Ollama (/api/chat)"]
+
+    S_SET --> OLLAMA
+    S_SET --> HF["HuggingFace Cache & Hub"]
+    S_SET --> SQLITE
+    S_SET --> CHROMA
+```
+
+## Retrieval & Query Modes
+
+| Mode / Endpoint | Streaming | History & Citations Persisted | Retrieval Floor (`top_k`) | Context Budget |
+|---|---|---|---|---|
+| `WS /api/chats/ws/{chat_id}` | Yes (token-by-token) | Yes (`chat_messages.citations_json`) | `max(top_k, 5)` / `max(top_k * 2, 8)` broad | `4000` / `6000` chars |
+| `POST /api/chats/{chat_id}/ask` | No (single JSON response) | Yes (`chat_messages.citations_json`) | `max(top_k, 5)` / `max(top_k * 2, 8)` broad | `4000` / `6000` chars |
+| `POST /api/query` | No (stateless) | No | `max(top_k, 5)` / `max(top_k * 2, 8)` broad | `4000` / `6000` chars |
+
+---
+
 ## End-to-End Query & Streaming Flow
 
 ```mermaid
